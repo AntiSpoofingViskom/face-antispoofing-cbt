@@ -44,10 +44,17 @@ Selain itu, sidebar punya dropdown **Bobot model** untuk memilih manual.
    `models/antispoofing_model.h5`, dan file
    `blaze_face_short_range.tflite` tersedia di root project.
 
-3. Jalankan aplikasi dari root project:
+3. Jalankan aplikasi dari root project **memakai virtualenv project** (Streamlit
+   minimal 1.67; `streamlit` global yang lama akan menampilkan pesan versi):
 
    ```bash
    streamlit run app/streamlit_app.py
+   ```
+
+   Di Windows tanpa mengaktifkan venv:
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m streamlit run app/streamlit_app.py
    ```
 
 4. Buka URL yang ditampilkan Streamlit, tekan **START** pada panel kamera, dan
