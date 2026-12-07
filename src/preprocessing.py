@@ -13,7 +13,7 @@ class FacePreprocessor:
         options = vision.FaceDetectorOptions(base_options=base_options, min_detection_confidence=0.7)
         self.detector = vision.FaceDetector.create_from_options(options)
 
-    def process_frame(self, frame, return_bbox=False):
+    def process_frame(self, frame, return_bbox=False, fft_mode="log"):
         """Memproses frame numpy array, crop wajah dengan margin, dan ekstrak 2D FFT.
 
         Args:
@@ -21,6 +21,8 @@ class FacePreprocessor:
             return_bbox: Jika True, kembalikan juga koordinat crop wajah
                 ``(x_min, y_min, x_max, y_max)`` agar UI dapat menggambar
                 bounding box. Default False agar kompatibel dengan pemanggil lama.
+            fft_mode: ``"log"`` (20*log magnitudo, dipakai model Dual-Stream)
+                atau ``"magnitude"`` (magnitudo mentah, dipakai model FFT-only).
         """
         if frame is None:
             return None
@@ -54,22 +56,27 @@ class FacePreprocessor:
         if face_crop.size == 0:
             return None
             
-        fft_magnitude = self._compute_2d_fft(face_crop)
+        fft_magnitude = self._compute_2d_fft(face_crop, fft_mode=fft_mode)
 
         if return_bbox:
             return face_crop, fft_magnitude, (x_min, y_min, x_max, y_max)
 
         return face_crop, fft_magnitude
 
-    def _compute_2d_fft(self, face_image):
+    def _compute_2d_fft(self, face_image, fft_mode="log"):
         gray = cv2.cvtColor(face_image, cv2.COLOR_BGR2GRAY)
         gray = cv2.equalizeHist(gray)
-        
+
         f = np.fft.fft2(gray)
         fshift = np.fft.fftshift(f)
-        
-        magnitude_spectrum = 20 * np.log(np.abs(fshift) + 1e-8)
-        magnitude_normalized = cv2.normalize(magnitude_spectrum, None, 0, 255, cv2.NORM_MINMAX, dtype=cv2.CV_8U)
+
+        magnitude = np.abs(fshift)
+        if str(fft_mode).lower() == "log":
+            # Model Dual-Stream dilatih dengan 20*log magnitudo.
+            magnitude = 20 * np.log(magnitude + 1e-8)
+        # Mode "magnitude" memakai magnitudo mentah (model FFT-only).
+
+        magnitude_normalized = cv2.normalize(magnitude, None, 0, 255, cv2.NORM_MINMAX, dtype=cv2.CV_8U)
         
         fft_resized = cv2.resize(magnitude_normalized, (224, 224))
         fft_3channel = cv2.cvtColor(fft_resized, cv2.COLOR_GRAY2BGR)

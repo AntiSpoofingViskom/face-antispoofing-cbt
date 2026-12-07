@@ -29,6 +29,8 @@ class LivenessDetector:
 
         self.model = self._load_model(model_path)
         self.input_names = self._resolve_input_names()
+        self.input_kinds = self._resolve_input_kinds()
+        self.fft_mode = self._resolve_fft_mode()
         self.preprocessor = FacePreprocessor(
             model_asset_path=str(face_model_path),
             margin_ratio=0.15,
@@ -49,6 +51,28 @@ class LivenessDetector:
         if len(names) != len(self.model.inputs):
             names = [str(inp.name).split(":")[0] for inp in self.model.inputs]
         return names
+
+    def _resolve_input_kinds(self):
+        """Tentukan tiap input berisi 'rgb' atau 'fft' dari namanya."""
+        keywords = ("fft", "freq", "spectrum", "spectral")
+        kinds = [
+            "fft" if any(keyword in str(name).lower() for keyword in keywords) else "rgb"
+            for name in self.input_names
+        ]
+        if len(self.input_names) >= 2 and "fft" not in kinds:
+            kinds[1] = "fft"
+        return kinds
+
+    def _resolve_fft_mode(self):
+        """Dual-Stream memakai FFT log; FFT-only memakai magnitudo mentah."""
+        import os
+
+        override = os.environ.get("FAS_FFT_MODE", "").strip().lower()
+        if override in ("log", "magnitude"):
+            return override
+        if len(self.input_names) == 1 and self.input_kinds[0] == "fft":
+            return "magnitude"
+        return "log"
 
     def _load_model(self, model_path: Path):
         # File *.weights.h5 hanya berisi bobot, jadi langsung ke jalur config.
@@ -91,7 +115,7 @@ class LivenessDetector:
             return "Gambar tidak ditemukan", 0.0
 
         # Preprocessor menangani crop wajah dan ekstraksi FFT.
-        result = self.preprocessor.process_frame(img)
+        result = self.preprocessor.process_frame(img, fft_mode=self.fft_mode)
         if result is None:
             return "Wajah tidak terdeteksi", 0.0
 
@@ -106,13 +130,10 @@ class LivenessDetector:
         rgb_input = tf.convert_to_tensor(np.expand_dims(rgb_face.astype(np.float32), axis=0))
         fft_input = tf.convert_to_tensor(np.expand_dims(fft_spectrum.astype(np.float32), axis=0))
 
-        if len(self.input_names) >= 2:
-            inputs = {
-                self.input_names[0]: rgb_input,
-                self.input_names[1]: fft_input,
-            }
-        else:
-            inputs = {self.input_names[0]: rgb_input}
+        inputs = {}
+        for index, name in enumerate(self.input_names):
+            tensor = fft_input if self.input_kinds[index] == "fft" else rgb_input
+            inputs[name] = tensor
 
         try:
             output = self._predict_step(inputs)
