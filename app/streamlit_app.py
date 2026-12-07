@@ -15,6 +15,7 @@ Catatan desain:
 """
 from __future__ import annotations
 import html
+import importlib
 import os
 import sys
 import threading
@@ -39,10 +40,41 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import src.face_identity as _face_identity_module
+
+
+def _face_identity_stamp() -> tuple[int, int]:
+    path = Path(getattr(_face_identity_module, "__file__", "") or "")
+    try:
+        stat = path.stat()
+        return (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return (0, 0)
+
+
+# Streamlit hanya me-reload script utama; modul lokal di src/ bisa tertinggal.
+# Reload saat file berubah agar kode pengenalan terbaru selalu dipakai.
+_FACE_IDENTITY_STAMP = _face_identity_stamp()
+if getattr(_face_identity_module, "__app_stamp__", None) != _FACE_IDENTITY_STAMP:
+    _face_identity_module = importlib.reload(_face_identity_module)
+    _face_identity_module.__app_stamp__ = _FACE_IDENTITY_STAMP
+
+DEFAULT_SIMILARITY_THRESHOLD = _face_identity_module.DEFAULT_SIMILARITY_THRESHOLD
+FaceIdentityRecognizer = _face_identity_module.FaceIdentityRecognizer
+IdentityMatch = _face_identity_module.IdentityMatch
+
+from src.face_registry import (
+    DuplicateNameError,
+    FaceRecord,
+    FaceRegistry,
+    FaceRegistryError,
+)
 from src.model_paths import discover_model_files as _discover_model_files
 from src.model_paths import resolve_default_model_path
 
 MODELS_DIR = ROOT / "models"
+# Data wajah terdaftar (CSV + foto). Folder ini di-ignore oleh Git.
+FACE_REGISTRY_DIR = ROOT / "data" / "faces"
 FACE_MODEL_PATH = ROOT / "blaze_face_short_range.tflite"
 # Otomatis memilih *.keras terbaru bila ada, lalu model.weights.h5, lalu *.h5 lain.
 DEFAULT_MODEL_PATH = resolve_default_model_path(MODELS_DIR)
@@ -52,6 +84,11 @@ SUPPORTED_MODEL_EXTENSIONS = ("*.keras", "*.h5", "*.hdf5")
 
 # File .h5 kosong/terpotong biasanya hanya berisi header HDF5 (~1 KB).
 MIN_VALID_MODEL_BYTES = 1024
+
+# Naikkan saat struktur engine/predict berubah agar cache lama tidak dipakai.
+ENGINE_VERSION = 3
+# Naikkan saat logika pengenalan wajah berubah agar recognizer di-cache ulang.
+RECOGNIZER_VERSION = 2
 
 
 
@@ -90,6 +127,7 @@ class DetectionResult:
     face_rgb: np.ndarray | None = None
     fft_rgb: np.ndarray | None = None
     message: str = ""
+    face_bgr: np.ndarray | None = None
 
 
 @dataclass
@@ -105,6 +143,10 @@ class LiveSnapshot:
     message: str = "Press START to enable the camera."
     face_rgb: np.ndarray | None = None
     fft_rgb: np.ndarray | None = None
+    identity_state: str = "idle"  # idle | off | empty | blocked | unknown | matched
+    identity_name: str = ""
+    identity_label: str = ""
+    identity_similarity: float = 0.0
     updated_at: float = field(default_factory=time.time)
 
 
@@ -116,6 +158,8 @@ class RuntimeSettings:
     mirror: bool = True
     predict_interval: float = 0.20
     show_previews: bool = False
+    identity_enabled: bool = True
+    identity_threshold: float = DEFAULT_SIMILARITY_THRESHOLD
 
 
 class LiveState:
@@ -171,6 +215,7 @@ class LivenessEngine:
             )
 
         self.model = self._load_keras_model(self.model_path)
+        self.engine_version = ENGINE_VERSION
         self.input_names = self._resolve_input_names()
         self.num_inputs = len(self.model.inputs)
         self._sizes = [self._input_size(inp) for inp in self.model.inputs]
@@ -319,6 +364,7 @@ class LivenessEngine:
             face_rgb=rgb,
             fft_rgb=fft,
             message="OK",
+            face_bgr=face_bgr,
         )
 
     # -- info untuk tab Model ------------------------------------------------
@@ -389,6 +435,73 @@ def build_snapshot(
         face_rgb=result.face_rgb,
         fft_rgb=result.fft_rgb,
     )
+
+
+def attach_identity(
+    snapshot: LiveSnapshot,
+    match: IdentityMatch | None,
+    state: str,
+) -> LiveSnapshot:
+    """Salin snapshot lalu tempelkan hasil pengenalan wajah terdaftar."""
+    if state == "matched" and match is not None:
+        return replace(
+            snapshot,
+            identity_state="matched",
+            identity_name=match.nama,
+            identity_label=match.label,
+            identity_similarity=float(match.similarity),
+        )
+    return replace(
+        snapshot,
+        identity_state=state,
+        identity_name="",
+        identity_label="",
+        identity_similarity=0.0,
+    )
+
+
+def identify_snapshot(
+    snapshot: LiveSnapshot,
+    result: DetectionResult,
+    recognizer: FaceIdentityRecognizer | None,
+    settings: RuntimeSettings,
+) -> LiveSnapshot:
+    """Cocokkan wajah dengan data registrasi; spoof tidak diidentifikasi."""
+    if snapshot.status == "SPOOF":
+        return replace(snapshot, identity_state="blocked")
+    if snapshot.status != "REAL":
+        return replace(snapshot, identity_state="idle")
+    if not settings.identity_enabled or recognizer is None or not recognizer.available:
+        return replace(snapshot, identity_state="off")
+    face_bgr = getattr(result, "face_bgr", None)
+    if face_bgr is None:
+        return replace(snapshot, identity_state="idle")
+
+    details_method = getattr(recognizer, "similarity_details", None)
+    if details_method is None:
+        # Fallback untuk instance lama yang belum punya similarity_details.
+        match = recognizer.recognize(face_bgr, settings.identity_threshold)
+        if recognizer.known_count == 0:
+            return replace(snapshot, identity_state="empty")
+        return attach_identity(snapshot, match, "matched" if match is not None else "unknown")
+
+    details = details_method(face_bgr)
+    if recognizer.known_count == 0:
+        return replace(snapshot, identity_state="empty")
+    if not details:
+        return replace(snapshot, identity_state="unknown")
+
+    score, info = details[0]
+    if score >= settings.identity_threshold:
+        return replace(
+            snapshot,
+            identity_state="matched",
+            identity_name=info.nama,
+            identity_label=info.label,
+            identity_similarity=float(score),
+        )
+    # Tetap simpan skor tertinggi agar user bisa menyetel ambang dengan tepat.
+    return replace(snapshot, identity_state="unknown", identity_similarity=float(score))
 
 
 def draw_overlay(
@@ -482,10 +595,17 @@ def draw_overlay(
 # ---------------------------------------------------------------------------
 class LivenessVideoProcessor(VideoProcessorBase):
     """Dipanggil streamlit-webrtc untuk setiap frame kamera."""
-    def __init__(self, engine: LivenessEngine, settings: RuntimeSettings, state: LiveState):
+    def __init__(
+        self,
+        engine: LivenessEngine,
+        settings: RuntimeSettings,
+        state: LiveState,
+        recognizer: FaceIdentityRecognizer | None = None,
+    ):
         self.engine = engine
         self.settings = settings
         self.state = state
+        self.recognizer = recognizer
         self._scores: deque[float] = deque(maxlen=60)
         self._frame_index = 0
         self._last_frame_at = time.perf_counter()
@@ -538,6 +658,9 @@ class LivenessVideoProcessor(VideoProcessorBase):
                         self._fps,
                         self._frame_index,
                         window=len(recent),
+                    )
+                    self._snapshot = identify_snapshot(
+                        self._snapshot, result, self.recognizer, self.settings
                     )
                     self.state.publish(self._snapshot, score=score)
                 else:
@@ -624,6 +747,8 @@ def get_runtime_settings(
     smoothing: int,
     mirror: bool,
     show_previews: bool,
+    identity_enabled: bool = True,
+    identity_threshold: float = DEFAULT_SIMILARITY_THRESHOLD,
 ) -> RuntimeSettings:
     """Objek setting yang persisten agar worker WebRTC melihat perubahan UI."""
     settings = st.session_state.get("runtime_settings")
@@ -635,6 +760,8 @@ def get_runtime_settings(
     settings.smoothing = int(smoothing)
     settings.mirror = bool(mirror)
     settings.show_previews = bool(show_previews)
+    settings.identity_enabled = bool(identity_enabled)
+    settings.identity_threshold = float(identity_threshold)
     return settings
 
 
@@ -863,6 +990,24 @@ html, body, .stApp {
 }
 .app-verdict-dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
 .app-note { margin: 0 0 0.45rem; font-size: 0.75rem; line-height: 1.4; color: var(--secondary); font-weight: 500; }
+.app-identity {
+    display: flex; flex-direction: column; gap: 0.12rem;
+    background: var(--white); border-radius: 16px;
+    padding: 0.45rem 0.7rem 0.52rem; margin: 0 0 0.45rem;
+}
+.app-identity strong {
+    font-family: 'Plus Jakarta Sans', sans-serif;
+    font-size: 1rem; font-weight: 800; letter-spacing: -0.02em;
+    color: var(--brand); line-height: 1.2;
+}
+.app-identity--match { background: #EAF7EA; border: 1px solid #BFE6C0; }
+.app-identity--match strong { color: #0B6B0C; }
+.app-identity-meta {
+    display: flex; align-items: center; gap: 0.4rem;
+    font-size: 0.66rem; color: var(--secondary); font-weight: 600;
+}
+.app-identity-meta .app-chip { background: var(--white); }
+.app-identity-note { color: var(--secondary); font-size: 0.68rem; line-height: 1.35; font-weight: 500; }
 .app-meter { height: 8px; border-radius: 999px; background: var(--white); overflow: hidden; }
 .app-meter > span { display: block; height: 100%; border-radius: 999px; transition: width 0.3s ease; }
 .app-meter-row {
@@ -1002,6 +1147,45 @@ html, body, .stApp {
 }
 [data-testid="stExpander"] details { border-radius: 16px; border-color: var(--strong); background: var(--white); }
 
+/* ---------- registrasi & data admin ---------- */
+.st-key-app_register_card, .st-key-app_register_side, .st-key-app_admin_panel {
+    background: var(--white) !important;
+    border: none !important;
+    border-radius: var(--radius) !important;
+    padding: 0.9rem 1rem 1rem !important;
+    box-shadow: 0 16px 40px rgba(24, 64, 147, 0.10) !important;
+}
+.st-key-app_register_side { background: var(--surface) !important; }
+.app-section-head h2 {
+    margin: 0.15rem 0 0.2rem;
+    font-family: 'Plus Jakarta Sans', sans-serif !important;
+    font-size: 1.25rem; font-weight: 800; letter-spacing: -0.025em; color: var(--brand);
+}
+.app-section-head p { margin: 0 0 0.35rem; color: var(--secondary); font-size: 0.78rem; }
+.app-name-reveal {
+    display: flex; flex-direction: column; gap: 0.12rem;
+    background: linear-gradient(120deg, #EAF7EA 0%, var(--white) 70%);
+    border: 1px solid #BFE6C0; border-radius: 20px;
+    padding: 0.75rem 1rem 0.85rem;
+    margin: 0.35rem 0 0.5rem;
+}
+.app-name-reveal strong {
+    font-family: 'Plus Jakarta Sans', sans-serif;
+    font-size: clamp(1.3rem, 1.8vw, 1.7rem); font-weight: 800;
+    letter-spacing: -0.02em; color: var(--brand);
+}
+.app-name-reveal span { color: var(--secondary); font-size: 0.72rem; font-weight: 500; }
+.app-mini-person {
+    display: flex; align-items: center; gap: 0.6rem;
+    background: var(--white); border-radius: 16px; padding: 0.5rem 0.65rem;
+    margin-top: 0.35rem;
+}
+.app-mini-person strong {
+    font-family: 'Plus Jakarta Sans', sans-serif; font-size: 0.9rem;
+    font-weight: 800; color: var(--brand); letter-spacing: -0.01em;
+}
+.app-mini-person span { display: block; color: var(--muted); font-size: 0.64rem; font-weight: 600; }
+
 /* ---------- satu layar ---------- */
 @media (min-width: 1100px) and (min-height: 640px) {
     [data-testid="stMain"] [data-testid="stVerticalBlock"] { gap: 0.55rem; }
@@ -1102,6 +1286,39 @@ def render_viewport_header(snapshot: LiveSnapshot | None, threshold: float) -> N
     )
 
 
+def _identity_markup(snapshot: LiveSnapshot) -> str:
+    state = snapshot.identity_state or "idle"
+    if state == "matched":
+        return f"""
+        <div class="app-identity app-identity--match">
+            <span class="app-mono">Identitas</span>
+            <strong>{html.escape(snapshot.identity_name)}</strong>
+            <div class="app-identity-meta">
+                <span class="app-chip">{html.escape(snapshot.identity_label)}</span>
+                <span>kemiripan {snapshot.identity_similarity * 100:.1f}%</span>
+            </div>
+        </div>
+        """
+
+    labels = {
+        "unknown": ("Wajah tidak dikenali", "Belum terdaftar atau ambang terlalu ketat."),
+        "empty": ("Belum ada data", "Daftarkan wajah di tab Registrasi."),
+        "off": ("Pengenalan nonaktif", "Aktifkan di sidebar."),
+        "blocked": ("Identitas tidak dicek", "Spoof terdeteksi, nama tidak ditampilkan."),
+        "idle": ("Menunggu wajah", "Nama muncul saat wajah asli terdeteksi."),
+    }
+    title, note = labels.get(state, labels["idle"])
+    if state == "unknown" and snapshot.identity_similarity > 0:
+        note = f"Kemiripan tertinggi {snapshot.identity_similarity * 100:.1f}%."
+    return f"""
+    <div class="app-identity">
+        <span class="app-mono">Identitas</span>
+        <strong>{title}</strong>
+        <span class="app-identity-note">{note}</span>
+    </div>
+    """
+
+
 def render_side_panel(snapshot: LiveSnapshot | None, threshold: float, active: bool) -> None:
     if snapshot is None or not active:
         snapshot = _fallback_snapshot()
@@ -1131,6 +1348,7 @@ def render_side_panel(snapshot: LiveSnapshot | None, threshold: float, active: b
                 {status_text}
             </div>
             <p class="app-note">{html.escape(snapshot.message)}</p>
+            {_identity_markup(snapshot)}
             <div class="app-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100"
                  aria-valuenow="{width:.0f}">
                 <span style="width: {width:.1f}%; background: {bar};"></span>
@@ -1216,6 +1434,398 @@ def render_model_tab(engine: LivenessEngine | None, engine_error: str | None, mo
     st.caption(f"Bobot dimuat dari: {info['path']}")
 
 
+@st.cache_resource(show_spinner=False)
+def get_registry() -> FaceRegistry:
+    """Satu instance registry per sesi; datanya selalu dibaca ulang dari disk."""
+    return FaceRegistry(FACE_REGISTRY_DIR)
+
+
+@st.cache_resource(show_spinner=False)
+def _build_recognizer(stamp: tuple) -> FaceIdentityRecognizer:
+    """Cache dipisah per versi file agar perubahan logika langsung terpakai."""
+    _ = stamp
+    return FaceIdentityRecognizer(get_registry())
+
+
+def get_recognizer() -> FaceIdentityRecognizer:
+    return _build_recognizer((RECOGNIZER_VERSION, _FACE_IDENTITY_STAMP))
+
+
+def _decode_uploaded(uploaded: Any) -> np.ndarray | None:
+    if uploaded is None:
+        return None
+    buffer = np.frombuffer(uploaded.getvalue(), dtype=np.uint8)
+    return cv2.imdecode(buffer, cv2.IMREAD_COLOR)
+
+
+def _cell_text(value: Any) -> str:
+    if value is None:
+        return ""
+    text = str(value).strip()
+    return "" if text.lower() in ("nan", "none", "<na>") else text
+
+
+def _face_crop(engine: LivenessEngine | None, frame_bgr: np.ndarray) -> np.ndarray | None:
+    """Ambil crop wajah. Tanpa model, pakai seluruh frame agar admin tetap bisa ganti foto."""
+    if engine is None:
+        return frame_bgr
+    processed = engine.preprocessor.process_frame(frame_bgr, return_bbox=True)
+    if processed is None:
+        return None
+    return processed[0]
+
+
+def _render_name_reveal(record: FaceRecord, photo: np.ndarray | None, score: float) -> None:
+    render_html(
+        f"""
+        <div class="app-name-reveal">
+            <span class="app-mono">Wajah terdaftar</span>
+            <strong>{html.escape(record.nama)}</strong>
+            <span>label {html.escape(record.label)} &middot; spoof score {score * 100:.1f}% &middot; {html.escape(record.dibuat)}</span>
+        </div>
+        """
+    )
+    if photo is not None:
+        st.image(cv2.cvtColor(photo, cv2.COLOR_BGR2RGB), width=180)
+
+
+def _submit_registration(
+    engine: LivenessEngine,
+    registry: FaceRegistry,
+    nama: str,
+    label: str,
+    uploaded: Any,
+    threshold: float,
+) -> None:
+    if not nama.strip():
+        st.error("Isi nama terlebih dahulu.")
+        return
+    if uploaded is None:
+        st.error("Ambil foto wajah terlebih dahulu.")
+        return
+    if registry.name_exists(nama):
+        st.error(
+            f"Nama '{nama.strip()}' sudah terdaftar. Ganti fotonya lewat tab Data Admin."
+        )
+        return
+
+    frame = _decode_uploaded(uploaded)
+    if frame is None:
+        st.error("Foto tidak dapat dibaca. Coba ambil ulang.")
+        return
+
+    with st.status("Memproses registrasi wajah...", expanded=True) as status:
+        st.write("Mendeteksi wajah...")
+        processed = engine.preprocessor.process_frame(frame, return_bbox=True)
+        if processed is None:
+            status.update(label="Wajah tidak terdeteksi", state="error")
+            st.error(
+                "Wajah tidak terdeteksi. Pastikan wajah terlihat jelas dan menghadap kamera."
+            )
+            return
+        face_bgr = processed[0]
+
+        st.write("Memeriksa liveness...")
+        result = engine.predict(frame)
+        if not result.ok:
+            status.update(label="Gagal memeriksa liveness", state="error")
+            st.error(result.message)
+            return
+        score = float(result.spoof_score)
+        if score >= threshold:
+            status.update(label="Registrasi ditolak", state="error")
+            st.error(
+                f"Wajah terindikasi spoof ({score * 100:.1f}%, ambang {threshold * 100:.0f}%). "
+                "Gunakan wajah asli."
+            )
+            return
+
+        st.write("Menyimpan data...")
+        try:
+            record = registry.add(nama, face_bgr, label or None)
+        except DuplicateNameError as exc:
+            status.update(label="Nama sudah terdaftar", state="error")
+            st.error(str(exc))
+            return
+        except FaceRegistryError as exc:
+            status.update(label="Gagal menyimpan data", state="error")
+            st.error(str(exc))
+            return
+
+        status.update(label=f"Terdaftar: {record.nama}", state="complete", expanded=False)
+
+    st.success(f"Wajah **{record.nama}** berhasil didaftarkan.")
+    _render_name_reveal(record, registry.load_photo(record), score)
+
+
+def render_registration_tab(engine: LivenessEngine | None, threshold: float) -> None:
+    render_html(
+        """
+        <div class="app-section-head">
+            <span class="app-mono">Wajah baru</span>
+            <h2>Tambah muka</h2>
+            <p>Satu orang, satu foto. Foto wajah dipotong otomatis lalu masuk ke data admin.</p>
+        </div>
+        """
+    )
+    registry = get_registry()
+    records = registry.records()
+    last = records[-1] if records else None
+
+    left, right = st.columns([5, 4], gap="medium")
+    with left:
+        with st.container(key="app_register_card"):
+            nama = st.text_input(
+                "Nama lengkap", key="reg_nama", placeholder="mis. Dean Ambrose"
+            )
+            label = st.text_input(
+                "Label", key="reg_label", placeholder="opsional, default dari nama"
+            )
+            camera_on = st.toggle(
+                "Aktifkan kamera registrasi",
+                value=False,
+                key="reg_camera_on",
+                help="Hentikan kamera live (STOP) dulu agar tidak bentrok.",
+            )
+            uploaded = (
+                st.camera_input("Ambil foto wajah", key="reg_camera")
+                if camera_on
+                else None
+            )
+            submitted = st.button(
+                "Daftarkan wajah",
+                key="reg_submit",
+                type="primary",
+                width="stretch",
+                disabled=engine is None,
+            )
+
+    with right:
+        with st.container(key="app_register_side"):
+            render_html('<div class="app-mono">Ringkasan data</div>')
+            st.metric("Wajah terdaftar", registry.count())
+            if last is not None:
+                render_html(
+                    f"""
+                    <div class="app-mini-person">
+                        <div>
+                            <strong>{html.escape(last.nama)}</strong>
+                            <span>terakhir &middot; {html.escape(last.dibuat)}</span>
+                        </div>
+                    </div>
+                    """
+                )
+                photo = registry.load_photo(last)
+                if photo is not None:
+                    st.image(
+                        cv2.cvtColor(photo, cv2.COLOR_BGR2RGB),
+                        caption=f"Terakhir: {last.nama}",
+                        width=140,
+                    )
+            st.caption(
+                "Registrasi menolak wajah yang terdeteksi spoof. "
+                "Hentikan kamera live sebelum mengambil foto. "
+                "Nama yang terdaftar otomatis muncul di Live viewport."
+            )
+
+    if engine is None:
+        st.warning(
+            "Model belum siap. Registrasi membutuhkan detektor wajah dan model liveness."
+        )
+        return
+    if submitted:
+        _submit_registration(engine, registry, nama, label, uploaded, threshold)
+
+
+def render_admin_tab(engine: LivenessEngine | None) -> None:
+    import pandas as pd
+
+    registry = get_registry()
+    records = registry.records()
+
+    render_html(
+        """
+        <div class="app-section-head">
+            <span class="app-mono">Data admin</span>
+            <h2>Daftar nama terdaftar</h2>
+            <p>Edit nama atau label, ganti foto, dan hapus data wajah di sini.</p>
+        </div>
+        """
+    )
+
+    notice = st.session_state.pop("admin_notice", None)
+    if notice:
+        kind, message = notice
+        (st.success if kind == "success" else st.error)(message)
+
+    if not records:
+        st.info("Belum ada wajah terdaftar. Tambahkan lewat tab Registrasi.")
+        return
+
+    col_total, col_last = st.columns(2)
+    col_total.metric("Wajah terdaftar", len(records))
+    latest = records[-1]
+    col_last.metric("Terakhir didaftarkan", latest.nama)
+
+    query = st.text_input("Cari nama", key="admin_search", placeholder="ketik nama...")
+    needle = query.strip().casefold()
+    shown = [record for record in records if needle in record.nama.casefold()] if needle else records
+    if not shown:
+        st.warning("Tidak ada nama yang cocok dengan pencarian.")
+        return
+
+    st.markdown("**Tabel nama**")
+    table = pd.DataFrame(
+        [
+            {
+                "id": record.id,
+                "nama": record.nama,
+                "label": record.label,
+                "dibuat": record.dibuat,
+                "diubah": record.diubah,
+                "hapus": False,
+            }
+            for record in shown
+        ]
+    )
+    edited = st.data_editor(
+        table,
+        key="admin_table",
+        hide_index=True,
+        num_rows="fixed",
+        width="stretch",
+        column_config={
+            "id": None,
+            "nama": st.column_config.TextColumn("Nama", required=True),
+            "label": st.column_config.TextColumn("Label"),
+            "dibuat": st.column_config.TextColumn("Didaftarkan", disabled=True),
+            "diubah": st.column_config.TextColumn("Diubah", disabled=True),
+            "hapus": st.column_config.CheckboxColumn("Hapus"),
+        },
+    )
+
+    if st.button(
+        "Simpan perubahan",
+        key="admin_save",
+        type="primary",
+        width="stretch",
+    ):
+        errors: list[str] = []
+        changed = 0
+        for _, row in edited.iterrows():
+            record_id = str(row["id"])
+            nama = _cell_text(row["nama"])
+            label = _cell_text(row["label"])
+            if bool(row["hapus"]):
+                try:
+                    registry.delete(record_id)
+                    changed += 1
+                except FaceRegistryError as exc:
+                    errors.append(str(exc))
+                continue
+            try:
+                original = registry.find(record_id)
+            except FaceRegistryError:
+                continue
+            if nama != original.nama or label != original.label:
+                try:
+                    registry.update(record_id, nama=nama, label=label)
+                    changed += 1
+                except FaceRegistryError as exc:
+                    errors.append(str(exc))
+
+        if errors:
+            st.session_state["admin_notice"] = ("error", " / ".join(errors))
+        if changed:
+            if not errors:
+                st.session_state["admin_notice"] = (
+                    "success",
+                    f"{changed} data diperbarui.",
+                )
+            st.rerun()
+        elif errors:
+            st.rerun()
+
+    st.divider()
+    with st.container(key="app_admin_panel"):
+        render_html(
+            """
+            <div class="app-section-head">
+                <span class="app-mono">Detail &amp; foto</span>
+                <h2>Kelola foto wajah</h2>
+            </div>
+            """
+        )
+        options = {f"{record.nama} — {record.label}": record.id for record in records}
+        choice = st.selectbox("Pilih orang", list(options), key="admin_person")
+        try:
+            selected = registry.find(options[choice])
+        except (FaceRegistryError, KeyError):
+            st.warning("Data berubah. Silakan pilih ulang.")
+            return
+
+        col_photo, col_actions = st.columns([1, 2], gap="medium")
+        with col_photo:
+            photo = registry.load_photo(selected)
+            if photo is not None:
+                st.image(
+                    cv2.cvtColor(photo, cv2.COLOR_BGR2RGB),
+                    caption=selected.nama,
+                    width=180,
+                )
+            else:
+                st.warning("File foto tidak ditemukan.")
+
+        with col_actions:
+            st.caption(
+                f"ID `{selected.id}` &middot; didaftarkan {selected.dibuat} "
+                f"&middot; diubah {selected.diubah}"
+            )
+            upload = st.file_uploader(
+                "Ganti foto wajah",
+                type=["jpg", "jpeg", "png"],
+                key="admin_photo",
+            )
+            replace = st.button(
+                "Simpan foto baru",
+                key="admin_photo_save",
+                disabled=upload is None,
+            )
+            confirm = st.checkbox(
+                "Saya yakin menghapus data ini", key="admin_delete_confirm"
+            )
+            remove = st.button(
+                "Hapus data", key="admin_delete", disabled=not confirm
+            )
+
+        if replace and upload is not None:
+            frame = _decode_uploaded(upload)
+            crop = _face_crop(engine, frame) if frame is not None else None
+            if crop is None:
+                st.error("Wajah tidak terdeteksi pada foto pengganti.")
+            else:
+                try:
+                    registry.replace_photo(selected.id, crop)
+                    st.session_state["admin_notice"] = (
+                        "success",
+                        f"Foto {selected.nama} diperbarui.",
+                    )
+                    st.rerun()
+                except FaceRegistryError as exc:
+                    st.error(str(exc))
+
+        if remove:
+            try:
+                registry.delete(selected.id)
+                st.session_state["admin_notice"] = (
+                    "success",
+                    f"Data {selected.nama} dihapus.",
+                )
+                st.rerun()
+            except FaceRegistryError as exc:
+                st.error(str(exc))
+
+
 def get_engine(model_path: Path, margin_ratio: float, force_reload: bool) -> tuple[LivenessEngine | None, str | None]:
     """Muat engine sekali; simpan error agar tidak retry setiap rerun."""
     if force_reload:
@@ -1243,6 +1853,10 @@ def get_engine(model_path: Path, margin_ratio: float, force_reload: bool) -> tup
 
     try:
         engine = load_engine(str(model_path), str(FACE_MODEL_PATH), float(margin_ratio))
+        # Engine lama dari cache bisa berasal dari versi kode sebelumnya.
+        if getattr(engine, "engine_version", 0) != ENGINE_VERSION:
+            load_engine.clear()
+            engine = load_engine(str(model_path), str(FACE_MODEL_PATH), float(margin_ratio))
     except Exception as exc:
         st.session_state.engine_error_key = key
         st.session_state.engine_error_msg = f"{type(exc).__name__}: {exc}"
@@ -1257,6 +1871,33 @@ def get_engine(model_path: Path, margin_ratio: float, force_reload: bool) -> tup
 # ---------------------------------------------------------------------------
 # Halaman utama
 # ---------------------------------------------------------------------------
+MIN_STREAMLIT_VERSION = (1, 67)
+
+
+def _ensure_streamlit_version() -> None:
+    """Tampilkan pesan jelas bila dijalankan dengan Streamlit yang terlalu lama."""
+    raw = str(getattr(st, "__version__", "0"))
+    try:
+        current = tuple(int(part) for part in raw.split(".")[:2])
+    except ValueError:
+        current = (0, 0)
+    if current >= MIN_STREAMLIT_VERSION:
+        return
+
+    required = ".".join(str(part) for part in MIN_STREAMLIT_VERSION)
+    venv_python = ROOT / ".venv" / "Scripts" / "python.exe"
+    st.error(
+        f"Streamlit {raw} terdeteksi, sedangkan aplikasi membutuhkan "
+        f"Streamlit >= {required}. Server kemungkinan dijalankan dari Python global, "
+        "bukan virtualenv project."
+    )
+    st.code(
+        f'cd "{ROOT}"\n"{venv_python}" -m streamlit run app/streamlit_app.py',
+        language="powershell",
+    )
+    st.stop()
+
+
 def main() -> None:
     st.set_page_config(
         page_title="streamlit app · Face Anti-Spoofing",
@@ -1264,6 +1905,7 @@ def main() -> None:
         initial_sidebar_state="expanded",
     )
 
+    _ensure_streamlit_version()
     inject_css()
     render_header()
 
@@ -1323,6 +1965,21 @@ def main() -> None:
             help="Moving average dari spoof score agar status tidak berkedip.",
         )
 
+        identity_enabled = st.checkbox(
+            "Kenali nama terdaftar",
+            value=True,
+            help="Cocokkan wajah dengan data Registrasi lalu tampilkan nama dan label.",
+        )
+        identity_threshold = st.slider(
+            "Ambang kemiripan (%)",
+            min_value=50,
+            max_value=95,
+            value=int(round(DEFAULT_SIMILARITY_THRESHOLD * 100)),
+            step=1,
+            disabled=not identity_enabled,
+            help="Makin tinggi makin ketat. Turunkan jika wajah sendiri tidak dikenali.",
+        )
+
         mirror = st.checkbox("Mirror kamera", value=True)
         show_previews = st.checkbox("Tampilkan crop & FFT", value=True)
 
@@ -1346,7 +2003,15 @@ def main() -> None:
     else:
         engine_error = f"Model weights not found: {model_path}"
 
-    settings = get_runtime_settings(threshold, smoothing, mirror, show_previews)
+    settings = get_runtime_settings(
+        threshold,
+        smoothing,
+        mirror,
+        show_previews,
+        identity_enabled,
+        identity_threshold / 100.0,
+    )
+    recognizer = get_recognizer()
     live_state = get_live_state()
 
     if reload_clicked:
@@ -1355,7 +2020,9 @@ def main() -> None:
 
     engine_generation = st.session_state.get("engine_generation", 0)
 
-    tab_live, tab_model = st.tabs(["Live viewport", "Model"])
+    tab_live, tab_registration, tab_admin, tab_model = st.tabs(
+        ["Live viewport", "Registrasi", "Data Admin", "Model"]
+    )
 
     with tab_live:
         left, right = st.columns([5, 4], gap="medium")
@@ -1377,7 +2044,7 @@ def main() -> None:
                         ctx = webrtc_streamer(
                             key=f"liveness-webrtc-stream-{'mirror' if mirror else 'normal'}",
                             video_processor_factory=lambda: LivenessVideoProcessor(
-                                engine, settings, live_state
+                                engine, settings, live_state, recognizer
                             ),
                             media_stream_constraints={
                                 "video": {
@@ -1424,6 +2091,9 @@ def main() -> None:
                                         frame_index=1,
                                         window=1,
                                     )
+                                    display_snapshot = identify_snapshot(
+                                        display_snapshot, result, recognizer, settings
+                                    )
                                     live_state.publish(
                                         display_snapshot,
                                         score=display_snapshot.spoof_score
@@ -1433,9 +2103,17 @@ def main() -> None:
                                     annotated = draw_overlay(
                                         frame_bgr, display_snapshot, 0.0, settings.threshold
                                     )
+                                    caption = "Frame + prediction"
+                                    if display_snapshot.identity_state == "matched":
+                                        caption += (
+                                            f" · {display_snapshot.identity_name}"
+                                            f" ({display_snapshot.identity_label})"
+                                        )
+                                    elif display_snapshot.identity_state == "unknown":
+                                        caption += " · wajah tidak dikenali"
                                     st.image(
                                         cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB),
-                                        caption="Frame + prediction",
+                                        caption=caption,
                                     )
                                 except Exception as exc:
                                     st.error(f"Gagal memproses frame: {exc}")
@@ -1459,6 +2137,12 @@ def main() -> None:
 
     with tab_model:
         render_model_tab(engine, engine_error, model_path)
+
+    with tab_registration:
+        render_registration_tab(engine, threshold)
+
+    with tab_admin:
+        render_admin_tab(engine)
 
 
 if __name__ == "__main__":
