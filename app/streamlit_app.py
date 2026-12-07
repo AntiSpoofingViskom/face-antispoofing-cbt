@@ -888,13 +888,15 @@ def render_model_selector(
     if catalog:
         variants = [item for item in VARIANT_ORDER if item in catalog]
         default_variant, default_fold = default_variant_fold(catalog)
-        variant = st.selectbox(
-            "Varian model",
-            variants,
-            index=variants.index(default_variant),
-            format_func=lambda value: VARIANT_LABELS.get(value, value),
-            key="model_variant",
-        )
+        col_var, col_fold = st.columns([3, 2], gap="small")
+        with col_var:
+            variant = st.selectbox(
+                "Varian model",
+                variants,
+                index=variants.index(default_variant),
+                format_func=lambda value: VARIANT_SHORT.get(value, value),
+                key="model_variant",
+            )
 
         folds = sorted(catalog[variant])
         fold_index = (
@@ -905,20 +907,19 @@ def render_model_selector(
         stored_fold = st.session_state.get("model_fold")
         if stored_fold is not None and stored_fold not in folds:
             st.session_state["model_fold"] = folds[fold_index]
-        fold = st.selectbox(
-            "Fold",
-            folds,
-            index=fold_index,
-            format_func=lambda value: f"Fold {value}",
-            key="model_fold",
-        )
+        with col_fold:
+            fold = st.selectbox(
+                "Fold",
+                folds,
+                index=fold_index,
+                format_func=lambda value: f"Fold {value}",
+                key="model_fold",
+            )
 
         path = catalog[variant][fold]
         total = sum(len(items) for items in catalog.values())
         st.caption(
-            f"Model: `{path.name}`  \n"
-            f"{total} file \u00b7 {len(catalog)} varian \u00b7 "
-            f"fold {min(folds)}\u2013{max(folds)}"
+            f"`{path.name}` \u00b7 {total} model \u00b7 fold {min(folds)}\u2013{max(folds)}"
         )
         return path
 
@@ -1005,7 +1006,7 @@ APP_CSS = """
     --danger: #CF3B2B;
     --danger-soft: #FDECEB;
     --white: #FFFFFF;
-    --radius: 26px;
+    --radius: 24px;
 }
 
 html, body, .stApp {
@@ -1013,6 +1014,7 @@ html, body, .stApp {
     color: var(--brand) !important;
     font-family: 'Space Grotesk', 'Helvetica Neue', Arial, sans-serif !important;
     -webkit-font-smoothing: antialiased;
+    overflow-x: hidden !important;
 }
 .stApp :is(h1, h2, h3, h4, h5, h6) {
     font-family: 'Plus Jakarta Sans', 'Helvetica Neue', Arial, sans-serif !important;
@@ -1027,17 +1029,22 @@ html, body, .stApp {
     visibility: hidden !important;
     pointer-events: none !important;
 }
+/* Sembunyikan container kosong dari st.html(APP_CSS) agar tidak menambah celah vertikal. */
+[data-testid="stElementContainer"]:has(> [data-testid="stHtml"] > style:only-child) {
+    display: none !important;
+    margin: 0 !important;
+}
 [data-testid="stExpandSidebarButton"] {
     position: fixed !important;
-    top: 1rem !important;
-    left: 2.05rem !important;
+    top: 0.78rem !important;
+    left: 1.85rem !important;
     z-index: 1000000 !important;
     display: inline-flex !important;
     align-items: center !important;
     justify-content: center !important;
-    width: 34px !important;
-    height: 34px !important;
-    min-width: 34px !important;
+    width: 32px !important;
+    height: 32px !important;
+    min-width: 32px !important;
     padding: 0 !important;
     border: 1px solid var(--strong) !important;
     border-radius: 999px !important;
@@ -1050,10 +1057,10 @@ html, body, .stApp {
 }
 [data-testid="stExpandSidebarButton"]:hover { background: var(--surface) !important; }
 [data-testid="stExpandSidebarButton"] [data-testid="stIconMaterial"] {
-    color: var(--brand) !important; font-size: 19px !important;
+    color: var(--brand) !important; font-size: 18px !important;
 }
 .stApp:has([data-testid="stSidebar"][data-collapsed="true"]) .app-nav {
-    padding-left: 3.15rem;
+    padding-left: 3.1rem;
 }
 [data-testid="stSidebarCollapseButton"],
 [data-testid="stSidebarCollapseButton"] button {
@@ -1069,10 +1076,14 @@ html, body, .stApp {
 [data-testid="stSidebarCollapseButton"] [data-testid="stIconMaterial"] {
     color: var(--brand) !important; font-size: 18px !important;
 }
-[data-testid="stMain"] { background: var(--page); }
-.block-container {
+[data-testid="stMain"] {
+    background: var(--page);
+    overflow-x: hidden !important;
+}
+.block-container,
+[data-testid="stMainBlockContainer"] {
     max-width: 1440px;
-    padding: 0.45rem 1.6rem 0.6rem !important;
+    padding: 0.45rem 1.4rem 0.4rem !important;
 }
 
 /* ---------- navbar pil ---------- */
@@ -1080,52 +1091,53 @@ html, body, .stApp {
     display: flex; align-items: center; gap: 1rem;
     background: rgba(255, 255, 255, 0.97);
     border-radius: var(--radius);
-    padding: 0.5rem 0.7rem 0.5rem 0.85rem;
-    box-shadow: 0 6px 20px rgba(9, 31, 80, 0.13);
-    margin-bottom: 0.6rem;
+    padding: 0.4rem 0.65rem 0.4rem 0.8rem;
+    box-shadow: 0 6px 20px rgba(9, 31, 80, 0.11);
+    margin-bottom: 0.38rem;
 }
-.app-brand { display: flex; align-items: center; gap: 0.55rem; min-width: 0; }
+.app-brand { display: flex; align-items: center; gap: 0.52rem; min-width: 0; }
 .app-logo {
-    width: 30px; height: 30px; border-radius: 10px; flex: 0 0 auto;
+    width: 28px; height: 28px; border-radius: 9px; flex: 0 0 auto;
     display: grid; place-items: center;
     background: linear-gradient(135deg, var(--brand) 10%, var(--cta) 130%);
     color: var(--white);
-    font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 800; font-size: 0.9rem;
+    font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 800; font-size: 0.86rem;
 }
 .app-brand-name {
     font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 800;
-    font-size: 1rem; letter-spacing: -0.025em; color: var(--brand); white-space: nowrap;
+    font-size: 0.96rem; letter-spacing: -0.025em; color: var(--brand); white-space: nowrap;
 }
 .app-brand-sub {
-    color: var(--secondary); font-size: 0.75rem; font-weight: 500;
-    padding-left: 0.6rem; border-left: 1px solid var(--strong); white-space: nowrap;
+    color: var(--secondary); font-size: 0.72rem; font-weight: 500;
+    padding-left: 0.55rem; border-left: 1px solid var(--strong); white-space: nowrap;
 }
 .app-nav-meta { margin-left: auto; display: flex; align-items: center; gap: 0.35rem; }
 .app-chip {
-    display: inline-flex; align-items: center; gap: 0.32rem;
+    display: inline-flex; align-items: center; gap: 0.3rem;
     background: var(--surface); color: var(--brand);
-    border-radius: 999px; padding: 0.28rem 0.7rem;
-    font-size: 0.7rem; font-weight: 600; white-space: nowrap;
+    border-radius: 999px; padding: 0.22rem 0.62rem;
+    font-size: 0.66rem; font-weight: 600; white-space: nowrap;
 }
 .app-chip--live { background: #DFF6DF; color: #0B6B0C; }
 .app-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: var(--cta); }
 
 /* ---------- hero ---------- */
 .app-hero {
-    display: flex; align-items: flex-end; justify-content: space-between;
-    gap: 1.4rem; margin: 0.1rem 0 0.65rem;
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 1rem; margin: 0 0 0.32rem;
 }
+.app-hero-left { display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap; }
 .app-tag {
     display: inline-block; border: 1px solid var(--strong); border-radius: 999px;
-    padding: 0.16rem 0.65rem; background: var(--white);
-    color: var(--secondary); font-size: 0.66rem; font-weight: 600;
-    letter-spacing: 0.01em;
+    padding: 0.12rem 0.55rem; background: var(--white);
+    color: var(--secondary); font-size: 0.6rem; font-weight: 600;
+    letter-spacing: 0.01em; white-space: nowrap;
 }
 .app-hero h1 {
-    margin: 0.32rem 0 0;
+    margin: 0;
     font-family: 'Plus Jakarta Sans', sans-serif !important;
-    font-size: clamp(1.5rem, 2.15vw, 2rem);
-    font-weight: 800; line-height: 1.06; letter-spacing: -0.03em;
+    font-size: clamp(1.22rem, 1.7vw, 1.56rem);
+    font-weight: 800; line-height: 1.08; letter-spacing: -0.03em;
     color: var(--brand);
 }
 .app-mark {
@@ -1138,8 +1150,9 @@ html, body, .stApp {
     color: transparent;
 }
 .app-lead {
-    max-width: 345px; margin: 0 0 0.15rem;
-    font-size: 0.8rem; line-height: 1.5; color: var(--secondary); font-weight: 500;
+    max-width: 350px; margin: 0;
+    font-size: 0.71rem; line-height: 1.35; color: var(--secondary); font-weight: 500;
+    text-align: right;
 }
 
 /* ---------- panel kamera ---------- */
@@ -1147,36 +1160,42 @@ html, body, .stApp {
     background: var(--white) !important;
     border: none !important;
     border-radius: var(--radius) !important;
-    padding: 0.8rem 0.9rem 0.9rem !important;
-    box-shadow: 0 16px 40px rgba(24, 64, 147, 0.10) !important;
+    padding: 0.55rem 0.7rem 0.62rem !important;
+    box-shadow: 0 16px 40px rgba(24, 64, 147, 0.09) !important;
 }
-.st-key-app_viewport [data-testid="stVerticalBlock"] { gap: 0.45rem; }
+.st-key-app_viewport [data-testid="stVerticalBlock"] { gap: 0.32rem; }
 .st-key-app_viewport iframe {
     width: 100% !important;
-    height: min(46vh, 410px) !important;
+    height: clamp(250px, calc(100vh - 230px), 540px) !important;
     border: 0 !important;
     border-radius: 18px !important;
     background: var(--surface) !important;
 }
 .st-key-app_viewport [data-testid="stIFrame"] {
-    height: min(46vh, 410px) !important;
+    height: clamp(250px, calc(100vh - 230px), 540px) !important;
     border-radius: 18px !important;
     overflow: hidden !important;
 }
+.st-key-app_viewport [data-testid="stImage"] img {
+    max-height: clamp(190px, calc(100vh - 295px), 440px) !important;
+    width: 100% !important;
+    object-fit: contain !important;
+    border-radius: 14px !important;
+}
 .app-vp-head {
     display: flex; align-items: center; justify-content: space-between;
-    gap: 0.8rem; padding: 0.05rem 0.15rem 0;
+    gap: 0.8rem; padding: 0.02rem 0.15rem 0;
 }
 .app-mono {
     font-family: 'Space Grotesk', sans-serif;
-    font-size: 0.63rem; font-weight: 600; letter-spacing: 0.14em;
+    font-size: 0.61rem; font-weight: 600; letter-spacing: 0.14em;
     text-transform: uppercase; color: var(--muted);
 }
 .app-state {
     display: inline-flex; align-items: center; gap: 0.4rem;
     background: var(--surface); color: var(--brand);
-    border-radius: 999px; padding: 0.25rem 0.62rem;
-    font-size: 0.68rem; font-weight: 600; white-space: nowrap;
+    border-radius: 999px; padding: 0.22rem 0.6rem;
+    font-size: 0.66rem; font-weight: 600; white-space: nowrap;
 }
 .app-state-sep { width: 1px; height: 10px; background: var(--strong); margin: 0 0.1rem; }
 
@@ -1184,84 +1203,95 @@ html, body, .stApp {
 .app-panel {
     background: var(--surface);
     border-radius: var(--radius);
-    padding: 0.8rem 1rem 0.72rem;
+    padding: 0.56rem 0.78rem 0.58rem;
     box-shadow: 0 2px 0 rgba(255, 255, 255, 0.65) inset;
 }
-.app-panel-top { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
-.app-panel-top .app-chip { background: var(--white); }
-.app-model-badge {
-    display: flex; align-items: center; gap: 0.4rem;
-    margin-top: 0.32rem; font-size: 0.64rem; color: var(--secondary); font-weight: 600;
+.app-panel-top {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 0.4rem; flex-wrap: wrap;
 }
-.app-model-badge .app-chip { background: var(--white); font-size: 0.6rem; }
+.app-panel-chips {
+    display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap;
+}
+.app-panel-top .app-chip { background: var(--white); font-size: 0.61rem; padding: 0.18rem 0.54rem; }
 .app-verdict {
-    display: flex; align-items: center; gap: 0.5rem;
-    margin: 0.4rem 0 0.15rem;
+    display: flex; align-items: center; gap: 0.45rem;
+    margin: 0.26rem 0 0.08rem;
     font-family: 'Plus Jakarta Sans', sans-serif;
-    font-size: clamp(1.2rem, 1.55vw, 1.5rem);
+    font-size: clamp(1.08rem, 1.38vw, 1.34rem);
     font-weight: 800; letter-spacing: -0.025em; line-height: 1.1;
 }
 .app-verdict-dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
-.app-note { margin: 0 0 0.45rem; font-size: 0.75rem; line-height: 1.4; color: var(--secondary); font-weight: 500; }
+.app-note {
+    margin: 0 0 0.28rem; font-size: 0.69rem; line-height: 1.3;
+    color: var(--secondary); font-weight: 500;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .app-identity {
-    display: flex; flex-direction: column; gap: 0.12rem;
-    background: var(--white); border-radius: 16px;
-    padding: 0.45rem 0.7rem 0.52rem; margin: 0 0 0.45rem;
+    display: flex; flex-direction: column; gap: 0.08rem;
+    background: var(--white); border-radius: 15px;
+    padding: 0.32rem 0.6rem 0.36rem; margin: 0 0 0.28rem;
 }
 .app-identity strong {
     font-family: 'Plus Jakarta Sans', sans-serif;
-    font-size: 1rem; font-weight: 800; letter-spacing: -0.02em;
+    font-size: 0.88rem; font-weight: 800; letter-spacing: -0.02em;
     color: var(--brand); line-height: 1.2;
 }
 .app-identity--match { background: #EAF7EA; border: 1px solid #BFE6C0; }
 .app-identity--match strong { color: #0B6B0C; }
 .app-identity-meta {
     display: flex; align-items: center; gap: 0.4rem;
-    font-size: 0.66rem; color: var(--secondary); font-weight: 600;
+    font-size: 0.64rem; color: var(--secondary); font-weight: 600;
 }
 .app-identity-meta .app-chip { background: var(--white); }
-.app-identity-note { color: var(--secondary); font-size: 0.68rem; line-height: 1.35; font-weight: 500; }
-.app-meter { height: 8px; border-radius: 999px; background: var(--white); overflow: hidden; }
+.app-identity-note { color: var(--secondary); font-size: 0.66rem; line-height: 1.3; font-weight: 500; }
+.app-meter { height: 7px; border-radius: 999px; background: var(--white); overflow: hidden; }
 .app-meter > span { display: block; height: 100%; border-radius: 999px; transition: width 0.3s ease; }
 .app-meter-row {
-    display: flex; justify-content: space-between; margin-top: 0.22rem;
-    font-size: 0.66rem; font-weight: 600; color: var(--secondary);
+    display: flex; justify-content: space-between; margin-top: 0.14rem;
+    font-size: 0.6rem; font-weight: 600; color: var(--secondary);
 }
-.app-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 0.35rem; margin-top: 0.5rem; }
-.app-stat { background: var(--white); border-radius: 15px; padding: 0.45rem 0.7rem 0.5rem; }
+.app-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.28rem; margin-top: 0.32rem; }
+.app-stat { background: var(--white); border-radius: 13px; padding: 0.3rem 0.48rem 0.32rem; min-width: 0; }
 .app-stat span {
-    display: block; font-size: 0.58rem; font-weight: 600; letter-spacing: 0.1em;
-    text-transform: uppercase; color: var(--muted);
+    display: block; font-size: 0.51rem; font-weight: 600; letter-spacing: 0.08em;
+    text-transform: uppercase; color: var(--muted); white-space: nowrap;
 }
 .app-stat strong {
-    display: block; margin-top: 0.14rem;
+    display: block; margin-top: 0.04rem;
     font-family: 'Plus Jakarta Sans', sans-serif;
-    font-size: 1.02rem; font-weight: 800; letter-spacing: -0.02em; color: var(--brand);
-    font-variant-numeric: tabular-nums;
+    font-size: 0.9rem; font-weight: 800; letter-spacing: -0.02em; color: var(--brand);
+    font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 /* ---------- grid preview kompak (RGB + FFT) ---------- */
-.st-key-app_previews { margin-top: 0.4rem; }
-.st-key-app_previews [data-testid="stVerticalBlock"] { gap: 0.28rem !important; }
+.st-key-app_previews {
+    background: var(--white) !important;
+    border-radius: var(--radius) !important;
+    padding: 0.5rem 0.7rem 0.54rem !important;
+    box-shadow: 0 12px 30px rgba(24, 64, 147, 0.08) !important;
+    margin-top: 0.05rem;
+}
+.st-key-app_previews [data-testid="stVerticalBlock"] { gap: 0.22rem !important; }
 .st-key-app_previews [data-testid="stHorizontalBlock"] { gap: 0.45rem !important; }
 .st-key-app_previews [data-testid="stImage"] { margin: 0 !important; }
 .st-key-app_previews [data-testid="stImage"] img {
     width: 100% !important;
-    height: clamp(110px, 18vh, 180px) !important;
+    height: clamp(82px, calc(100vh - 515px), 170px) !important;
     object-fit: cover !important;
-    border-radius: 14px !important;
-    background: var(--white);
+    border-radius: 12px !important;
+    background: var(--surface);
     box-shadow: 0 2px 10px rgba(9, 31, 80, 0.08);
 }
 .st-key-app_previews [data-testid="stCaptionContainer"] p {
-    text-align: center; margin: 0.12rem 0 0;
-    font-size: 0.58rem !important; font-weight: 600 !important;
+    text-align: center; margin: 0.06rem 0 0;
+    font-size: 0.56rem !important; font-weight: 600 !important;
     color: var(--muted) !important; letter-spacing: 0.02em;
 }
 .app-prev-head { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
 .app-thumb-empty {
-    height: clamp(110px, 18vh, 180px);
+    height: clamp(82px, calc(100vh - 515px), 170px);
     border-radius: 14px;
-    background: rgba(255, 255, 255, 0.72);
+    background: var(--surface);
     display: grid; place-items: center;
     color: var(--muted); font-size: 0.68rem; font-weight: 600;
     letter-spacing: 0.08em;
@@ -1271,14 +1301,14 @@ html, body, .stApp {
 .stTabs { margin-top: 0 !important; }
 .stTabs [role="tablist"] {
     display: flex; gap: 0.2rem; width: max-content; background: var(--surface);
-    border: none; border-radius: 999px; padding: 0.22rem;
-    margin-bottom: 0.6rem;
+    border: none; border-radius: 999px; padding: 0.2rem;
+    margin-bottom: 0.42rem;
 }
 .stTabs [data-testid="stTab"] {
     display: flex; align-items: center; height: auto;
-    padding: 0.32rem 0.95rem; border-radius: 999px;
+    padding: 0.28rem 0.88rem; border-radius: 999px;
     background: transparent; color: var(--secondary);
-    font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 700; font-size: 0.78rem;
+    font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 700; font-size: 0.76rem;
     letter-spacing: -0.01em; cursor: pointer;
 }
 .stTabs [data-testid="stTab"]:hover { background: rgba(255, 255, 255, 0.55); color: var(--brand); }
@@ -1289,14 +1319,14 @@ html, body, .stApp {
 .stTabs [data-testid="stTab"] p { color: inherit !important; font-weight: 700 !important; }
 .stTabs .react-aria-SelectionIndicator { display: none !important; }
 .stTabs [data-testid="stTabPanel"] { padding: 0 !important; }
-.stTabs [data-testid="stVerticalBlock"] { gap: 0.45rem; }
+.stTabs [data-testid="stVerticalBlock"] { gap: 0.4rem; }
 
 /* ---------- tombol ---------- */
 .stButton > button, .stDownloadButton > button {
     background: var(--cta); color: var(--cta-ink);
     border: none; border-radius: 999px;
-    padding: 0.46rem 1.1rem;
-    font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 800; font-size: 0.8rem;
+    padding: 0.42rem 1.05rem;
+    font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 800; font-size: 0.78rem;
     letter-spacing: 0.01em;
     box-shadow: 0 6px 14px rgba(0, 168, 6, 0.22);
     transition: background 0.2s ease, transform 0.2s ease;
@@ -1312,15 +1342,23 @@ html, body, .stApp {
     background: var(--page); border-right: none;
 }
 [data-testid="stSidebar"] > div:first-child { background: var(--page); }
-[data-testid="stSidebar"] [data-testid="stVerticalBlock"] { gap: 0.6rem; }
+[data-testid="stSidebarHeader"] {
+    height: 2.2rem !important;
+    padding: 0.45rem 0.9rem 0 !important;
+    margin-bottom: 0 !important;
+}
+[data-testid="stSidebarUserContent"] {
+    padding: 0.15rem 1rem 0.7rem !important;
+}
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] { gap: 0.36rem !important; }
 [data-testid="stSidebar"] h2 {
     font-family: 'Plus Jakarta Sans', sans-serif !important;
-    font-size: 1.02rem; font-weight: 800; letter-spacing: -0.02em; color: var(--brand);
-    padding-bottom: 0.55rem; border-bottom: 1px solid var(--strong);
+    font-size: 0.96rem; font-weight: 800; letter-spacing: -0.02em; color: var(--brand);
+    margin: 0 !important; padding-bottom: 0.35rem; border-bottom: 1px solid var(--strong);
 }
 [data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {
     font-family: 'Space Grotesk', sans-serif !important;
-    font-size: 0.76rem; font-weight: 600; color: var(--brand);
+    font-size: 0.74rem; font-weight: 600; color: var(--brand);
 }
 [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
 [data-testid="stSidebar"] [data-testid="stCaptionContainer"] p,
@@ -1330,30 +1368,30 @@ html, body, .stApp {
 }
 [data-testid="stSidebar"] .stButton > button { width: 100%; }
 [data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {
-    font-size: 0.68rem; color: var(--muted);
+    font-size: 0.66rem; color: var(--muted); margin: 0;
 }
 [data-testid="stSidebar"] [data-testid="stAlert"] { border-radius: 16px; }
 
 /* ---------- tab model ---------- */
 .app-model-head { margin-bottom: 0.1rem; }
 .app-model-head h2 {
-    margin: 0.15rem 0 0.2rem;
+    margin: 0.12rem 0 0.16rem;
     font-family: 'Plus Jakarta Sans', sans-serif !important;
-    font-size: 1.25rem; font-weight: 800; letter-spacing: -0.025em; color: var(--brand);
+    font-size: 1.2rem; font-weight: 800; letter-spacing: -0.025em; color: var(--brand);
 }
-.app-model-head p { margin: 0; color: var(--secondary); font-size: 0.78rem; }
+.app-model-head p { margin: 0; color: var(--secondary); font-size: 0.76rem; }
 [data-testid="stMetric"] {
     background: var(--white); border-radius: 18px;
-    padding: 0.6rem 0.85rem 0.65rem;
+    padding: 0.55rem 0.8rem 0.6rem;
     box-shadow: 0 6px 18px rgba(24, 64, 147, 0.07);
 }
 [data-testid="stMetricLabel"] p {
-    font-size: 0.6rem !important; font-weight: 600; letter-spacing: 0.1em;
+    font-size: 0.58rem !important; font-weight: 600; letter-spacing: 0.1em;
     text-transform: uppercase; color: var(--muted);
 }
 [data-testid="stMetricValue"] {
     font-family: 'Plus Jakarta Sans', sans-serif;
-    font-size: 1.25rem; font-weight: 800; color: var(--brand); letter-spacing: -0.02em;
+    font-size: 1.2rem; font-weight: 800; color: var(--brand); letter-spacing: -0.02em;
 }
 [data-testid="stDataFrame"], [data-testid="stTable"] {
     border-radius: 16px; overflow: hidden; background: var(--white);
@@ -1365,51 +1403,61 @@ html, body, .stApp {
     background: var(--white) !important;
     border: none !important;
     border-radius: var(--radius) !important;
-    padding: 0.9rem 1rem 1rem !important;
-    box-shadow: 0 16px 40px rgba(24, 64, 147, 0.10) !important;
+    padding: 0.8rem 0.95rem 0.88rem !important;
+    box-shadow: 0 16px 40px rgba(24, 64, 147, 0.09) !important;
 }
 .st-key-app_register_side { background: var(--surface) !important; }
 .app-section-head h2 {
-    margin: 0.15rem 0 0.2rem;
+    margin: 0.1rem 0 0.15rem;
     font-family: 'Plus Jakarta Sans', sans-serif !important;
-    font-size: 1.25rem; font-weight: 800; letter-spacing: -0.025em; color: var(--brand);
+    font-size: 1.18rem; font-weight: 800; letter-spacing: -0.025em; color: var(--brand);
 }
-.app-section-head p { margin: 0 0 0.35rem; color: var(--secondary); font-size: 0.78rem; }
+.app-section-head p { margin: 0 0 0.25rem; color: var(--secondary); font-size: 0.76rem; }
 .app-name-reveal {
     display: flex; flex-direction: column; gap: 0.12rem;
     background: linear-gradient(120deg, #EAF7EA 0%, var(--white) 70%);
     border: 1px solid #BFE6C0; border-radius: 20px;
-    padding: 0.75rem 1rem 0.85rem;
-    margin: 0.35rem 0 0.5rem;
+    padding: 0.7rem 0.95rem 0.8rem;
+    margin: 0.3rem 0 0.45rem;
 }
 .app-name-reveal strong {
     font-family: 'Plus Jakarta Sans', sans-serif;
-    font-size: clamp(1.3rem, 1.8vw, 1.7rem); font-weight: 800;
+    font-size: clamp(1.25rem, 1.7vw, 1.6rem); font-weight: 800;
     letter-spacing: -0.02em; color: var(--brand);
 }
 .app-name-reveal span { color: var(--secondary); font-size: 0.72rem; font-weight: 500; }
 .app-mini-person {
     display: flex; align-items: center; gap: 0.6rem;
-    background: var(--white); border-radius: 16px; padding: 0.5rem 0.65rem;
-    margin-top: 0.35rem;
+    background: var(--white); border-radius: 16px; padding: 0.48rem 0.62rem;
+    margin-top: 0.3rem;
 }
 .app-mini-person strong {
-    font-family: 'Plus Jakarta Sans', sans-serif; font-size: 0.9rem;
+    font-family: 'Plus Jakarta Sans', sans-serif; font-size: 0.88rem;
     font-weight: 800; color: var(--brand); letter-spacing: -0.01em;
 }
-.app-mini-person span { display: block; color: var(--muted); font-size: 0.64rem; font-weight: 600; }
+.app-mini-person span { display: block; color: var(--muted); font-size: 0.62rem; font-weight: 600; }
 
 /* ---------- satu layar ---------- */
-@media (min-width: 1100px) and (min-height: 640px) {
-    [data-testid="stMain"] [data-testid="stVerticalBlock"] { gap: 0.55rem; }
-    [data-testid="stHorizontalBlock"] { gap: 1rem !important; align-items: flex-start; }
+@media (min-width: 1100px) and (min-height: 600px) {
+    [data-testid="stMain"] [data-testid="stVerticalBlock"] { gap: 0.45rem; }
+    [data-testid="stHorizontalBlock"] { gap: 0.9rem !important; align-items: flex-start; }
 }
 
 @media (max-width: 1100px) {
-    .app-hero { flex-direction: column; align-items: flex-start; gap: 0.5rem; }
-    .app-lead { max-width: none; }
+    .app-hero { flex-direction: column; align-items: flex-start; gap: 0.35rem; }
+    .app-lead { max-width: none; text-align: left; }
     .app-brand-sub { display: none; }
     .st-key-app_viewport iframe, .st-key-app_viewport [data-testid="stIFrame"] { height: 320px !important; }
+    .app-stats { grid-template-columns: 1fr 1fr; }
+}
+
+/* Layar pendek: rapatkan hero agar seluruh workspace tetap pas satu layar. */
+@media (max-height: 740px) {
+    .app-lead, .app-tag { display: none; }
+    .app-hero { margin: 0 0 0.22rem; }
+    .app-hero h1 { font-size: 1.2rem; }
+    .app-nav { margin-bottom: 0.28rem; padding-top: 0.32rem; padding-bottom: 0.32rem; }
+    .stTabs [role="tablist"] { margin-bottom: 0.32rem; }
 }
 </style>
 """
@@ -1434,13 +1482,12 @@ def render_header() -> None:
             </div>
         </div>
         <div class="app-hero">
-            <div>
+            <div class="app-hero-left">
                 <span class="app-tag">Computer vision &middot; CBT</span>
                 <h1>Wajah <span class="app-mark">asli</span>, <span class="app-grad">Anti Spoofing</span></h1>
             </div>
             <p class="app-lead">
-                Verifikasi liveness dari webcam. Model memisahkan wajah
-                bonafide dari serangan spoof seperti foto, layar, atau cetakan.
+                Verifikasi liveness real-time dari webcam untuk memisahkan wajah bonafide dari spoof.
             </p>
         </div>
         """
@@ -1556,21 +1603,18 @@ def render_side_panel(
 
     badge_html = ""
     if model_badge:
-        badge_html = (
-            '<div class="app-model-badge">'
-            '<span class="app-mono">Model</span>'
-            f'<span class="app-chip">{html.escape(model_badge)}</span>'
-            "</div>"
-        )
+        badge_html = f'<span class="app-chip">{html.escape(model_badge)}</span>'
 
     render_html(
         f"""
         <aside class="app-panel">
             <div class="app-panel-top">
                 <span class="app-mono">Hasil live</span>
-                <span class="app-chip">Ambang {threshold * 100:.0f}%</span>
+                <div class="app-panel-chips">
+                    {badge_html}
+                    <span class="app-chip">Ambang {threshold * 100:.0f}%</span>
+                </div>
             </div>
-            {badge_html}
             <div class="app-verdict" style="color: {tone};">
                 <span class="app-verdict-dot" style="background: {dot};"></span>
                 {status_text}
@@ -1588,7 +1632,7 @@ def render_side_panel(
             <div class="app-stats">
                 <div class="app-stat"><span>Confidence</span><strong>{confidence}</strong></div>
                 <div class="app-stat"><span>Spoof score</span><strong>{spoof}</strong></div>
-                <div class="app-stat"><span>Frame rate</span><strong>{snapshot.fps:.1f}</strong></div>
+                <div class="app-stat"><span>FPS</span><strong>{snapshot.fps:.1f}</strong></div>
                 <div class="app-stat"><span>Frame</span><strong>{snapshot.frame_index}</strong></div>
             </div>
         </aside>
@@ -2021,168 +2065,169 @@ def render_admin_tab(engine: LivenessEngine | None) -> None:
         st.info("Belum ada wajah terdaftar. Tambahkan lewat tab Registrasi.")
         return
 
-    col_total, col_last = st.columns(2)
-    col_total.metric("Wajah terdaftar", len(records))
-    latest = records[-1]
-    col_last.metric("Terakhir didaftarkan", latest.nama)
+    col_left, col_right = st.columns([6, 5], gap="medium")
+    with col_left:
+        col_total, col_last = st.columns(2)
+        col_total.metric("Wajah terdaftar", len(records))
+        latest = records[-1]
+        col_last.metric("Terakhir didaftarkan", latest.nama)
 
-    query = st.text_input("Cari nama", key="admin_search", placeholder="ketik nama...")
-    needle = query.strip().casefold()
-    shown = [record for record in records if needle in record.nama.casefold()] if needle else records
-    if not shown:
-        st.warning("Tidak ada nama yang cocok dengan pencarian.")
-        return
+        query = st.text_input("Cari nama", key="admin_search", placeholder="ketik nama...")
+        needle = query.strip().casefold()
+        shown = [record for record in records if needle in record.nama.casefold()] if needle else records
+        if not shown:
+            st.warning("Tidak ada nama yang cocok dengan pencarian.")
+        else:
+            table = pd.DataFrame(
+                [
+                    {
+                        "id": record.id,
+                        "nama": record.nama,
+                        "label": record.label,
+                        "dibuat": record.dibuat,
+                        "diubah": record.diubah,
+                        "hapus": False,
+                    }
+                    for record in shown
+                ]
+            )
+            edited = st.data_editor(
+                table,
+                key="admin_table",
+                hide_index=True,
+                num_rows="fixed",
+                height=230,
+                width="stretch",
+                column_config={
+                    "id": None,
+                    "nama": st.column_config.TextColumn("Nama", required=True),
+                    "label": st.column_config.TextColumn("Label"),
+                    "dibuat": st.column_config.TextColumn("Didaftarkan", disabled=True),
+                    "diubah": st.column_config.TextColumn("Diubah", disabled=True),
+                    "hapus": st.column_config.CheckboxColumn("Hapus"),
+                },
+            )
 
-    st.markdown("**Tabel nama**")
-    table = pd.DataFrame(
-        [
-            {
-                "id": record.id,
-                "nama": record.nama,
-                "label": record.label,
-                "dibuat": record.dibuat,
-                "diubah": record.diubah,
-                "hapus": False,
-            }
-            for record in shown
-        ]
-    )
-    edited = st.data_editor(
-        table,
-        key="admin_table",
-        hide_index=True,
-        num_rows="fixed",
-        width="stretch",
-        column_config={
-            "id": None,
-            "nama": st.column_config.TextColumn("Nama", required=True),
-            "label": st.column_config.TextColumn("Label"),
-            "dibuat": st.column_config.TextColumn("Didaftarkan", disabled=True),
-            "diubah": st.column_config.TextColumn("Diubah", disabled=True),
-            "hapus": st.column_config.CheckboxColumn("Hapus"),
-        },
-    )
+            if st.button(
+                "Simpan perubahan",
+                key="admin_save",
+                type="primary",
+                width="stretch",
+            ):
+                errors: list[str] = []
+                changed = 0
+                for _, row in edited.iterrows():
+                    record_id = str(row["id"])
+                    nama = _cell_text(row["nama"])
+                    label = _cell_text(row["label"])
+                    if bool(row["hapus"]):
+                        try:
+                            registry.delete(record_id)
+                            changed += 1
+                        except FaceRegistryError as exc:
+                            errors.append(str(exc))
+                        continue
+                    try:
+                        original = registry.find(record_id)
+                    except FaceRegistryError:
+                        continue
+                    if nama != original.nama or label != original.label:
+                        try:
+                            registry.update(record_id, nama=nama, label=label)
+                            changed += 1
+                        except FaceRegistryError as exc:
+                            errors.append(str(exc))
 
-    if st.button(
-        "Simpan perubahan",
-        key="admin_save",
-        type="primary",
-        width="stretch",
-    ):
-        errors: list[str] = []
-        changed = 0
-        for _, row in edited.iterrows():
-            record_id = str(row["id"])
-            nama = _cell_text(row["nama"])
-            label = _cell_text(row["label"])
-            if bool(row["hapus"]):
-                try:
-                    registry.delete(record_id)
-                    changed += 1
-                except FaceRegistryError as exc:
-                    errors.append(str(exc))
-                continue
+                if errors:
+                    st.session_state["admin_notice"] = ("error", " / ".join(errors))
+                if changed:
+                    if not errors:
+                        st.session_state["admin_notice"] = (
+                            "success",
+                            f"{changed} data diperbarui.",
+                        )
+                    st.rerun()
+                elif errors:
+                    st.rerun()
+
+    with col_right:
+        with st.container(key="app_admin_panel"):
+            render_html(
+                """
+                <div class="app-section-head">
+                    <span class="app-mono">Detail &amp; foto</span>
+                    <h2>Kelola foto wajah</h2>
+                </div>
+                """
+            )
+            options = {f"{record.nama} — {record.label}": record.id for record in records}
+            choice = st.selectbox("Pilih orang", list(options), key="admin_person")
             try:
-                original = registry.find(record_id)
-            except FaceRegistryError:
-                continue
-            if nama != original.nama or label != original.label:
-                try:
-                    registry.update(record_id, nama=nama, label=label)
-                    changed += 1
-                except FaceRegistryError as exc:
-                    errors.append(str(exc))
+                selected = registry.find(options[choice])
+            except (FaceRegistryError, KeyError):
+                st.warning("Data berubah. Silakan pilih ulang.")
+                return
 
-        if errors:
-            st.session_state["admin_notice"] = ("error", " / ".join(errors))
-        if changed:
-            if not errors:
-                st.session_state["admin_notice"] = (
-                    "success",
-                    f"{changed} data diperbarui.",
+            col_photo, col_actions = st.columns([1, 2], gap="medium")
+            with col_photo:
+                photo = registry.load_photo(selected)
+                if photo is not None:
+                    st.image(
+                        cv2.cvtColor(photo, cv2.COLOR_BGR2RGB),
+                        caption=selected.nama,
+                        width=150,
+                    )
+                else:
+                    st.warning("File foto tidak ditemukan.")
+
+            with col_actions:
+                st.caption(
+                    f"ID `{selected.id}` &middot; didaftarkan {selected.dibuat} "
+                    f"&middot; diubah {selected.diubah}"
                 )
-            st.rerun()
-        elif errors:
-            st.rerun()
-
-    st.divider()
-    with st.container(key="app_admin_panel"):
-        render_html(
-            """
-            <div class="app-section-head">
-                <span class="app-mono">Detail &amp; foto</span>
-                <h2>Kelola foto wajah</h2>
-            </div>
-            """
-        )
-        options = {f"{record.nama} — {record.label}": record.id for record in records}
-        choice = st.selectbox("Pilih orang", list(options), key="admin_person")
-        try:
-            selected = registry.find(options[choice])
-        except (FaceRegistryError, KeyError):
-            st.warning("Data berubah. Silakan pilih ulang.")
-            return
-
-        col_photo, col_actions = st.columns([1, 2], gap="medium")
-        with col_photo:
-            photo = registry.load_photo(selected)
-            if photo is not None:
-                st.image(
-                    cv2.cvtColor(photo, cv2.COLOR_BGR2RGB),
-                    caption=selected.nama,
-                    width=180,
+                upload = st.file_uploader(
+                    "Ganti foto wajah",
+                    type=["jpg", "jpeg", "png"],
+                    key="admin_photo",
                 )
-            else:
-                st.warning("File foto tidak ditemukan.")
+                replace = st.button(
+                    "Simpan foto baru",
+                    key="admin_photo_save",
+                    disabled=upload is None,
+                )
+                confirm = st.checkbox(
+                    "Saya yakin menghapus data ini", key="admin_delete_confirm"
+                )
+                remove = st.button(
+                    "Hapus data", key="admin_delete", disabled=not confirm
+                )
 
-        with col_actions:
-            st.caption(
-                f"ID `{selected.id}` &middot; didaftarkan {selected.dibuat} "
-                f"&middot; diubah {selected.diubah}"
-            )
-            upload = st.file_uploader(
-                "Ganti foto wajah",
-                type=["jpg", "jpeg", "png"],
-                key="admin_photo",
-            )
-            replace = st.button(
-                "Simpan foto baru",
-                key="admin_photo_save",
-                disabled=upload is None,
-            )
-            confirm = st.checkbox(
-                "Saya yakin menghapus data ini", key="admin_delete_confirm"
-            )
-            remove = st.button(
-                "Hapus data", key="admin_delete", disabled=not confirm
-            )
+            if replace and upload is not None:
+                frame = _decode_uploaded(upload)
+                crop = _face_crop(engine, frame) if frame is not None else None
+                if crop is None:
+                    st.error("Wajah tidak terdeteksi pada foto pengganti.")
+                else:
+                    try:
+                        registry.replace_photo(selected.id, crop)
+                        st.session_state["admin_notice"] = (
+                            "success",
+                            f"Foto {selected.nama} diperbarui.",
+                        )
+                        st.rerun()
+                    except FaceRegistryError as exc:
+                        st.error(str(exc))
 
-        if replace and upload is not None:
-            frame = _decode_uploaded(upload)
-            crop = _face_crop(engine, frame) if frame is not None else None
-            if crop is None:
-                st.error("Wajah tidak terdeteksi pada foto pengganti.")
-            else:
+            if remove:
                 try:
-                    registry.replace_photo(selected.id, crop)
+                    registry.delete(selected.id)
                     st.session_state["admin_notice"] = (
                         "success",
-                        f"Foto {selected.nama} diperbarui.",
+                        f"Data {selected.nama} dihapus.",
                     )
                     st.rerun()
                 except FaceRegistryError as exc:
                     st.error(str(exc))
-
-        if remove:
-            try:
-                registry.delete(selected.id)
-                st.session_state["admin_notice"] = (
-                    "success",
-                    f"Data {selected.nama} dihapus.",
-                )
-                st.rerun()
-            except FaceRegistryError as exc:
-                st.error(str(exc))
 
 
 def get_engine(model_path: Path, margin_ratio: float, force_reload: bool) -> tuple[LivenessEngine | None, str | None]:
@@ -2369,7 +2414,7 @@ def main() -> None:
     )
 
     with tab_live:
-        left, right = st.columns([5, 4], gap="medium")
+        left, right = st.columns([1.28, 1], gap="medium")
         display_snapshot: LiveSnapshot | None = None
         current_snapshot: LiveSnapshot | None = None
         is_live = False
@@ -2398,6 +2443,16 @@ def main() -> None:
                                 },
                                 "audio": False,
                             },
+                            video_html_attrs=VideoHTMLAttributes(
+                                autoPlay=True,
+                                controls=False,
+                                style={
+                                    "width": "100%",
+                                    "maxHeight": "calc(100vh - 58px)",
+                                    "objectFit": "contain",
+                                    "borderRadius": "14px",
+                                },
+                            ),
                             async_processing=True,
                             rtc_configuration={
                                 "iceServers": [
