@@ -86,7 +86,7 @@ SUPPORTED_MODEL_EXTENSIONS = ("*.keras", "*.h5", "*.hdf5")
 MIN_VALID_MODEL_BYTES = 1024
 
 # Naikkan saat struktur engine/predict berubah agar cache lama tidak dipakai.
-ENGINE_VERSION = 3
+ENGINE_VERSION = 4
 # Naikkan saat logika pengenalan wajah berubah agar recognizer di-cache ulang.
 RECOGNIZER_VERSION = 2
 
@@ -219,7 +219,12 @@ class LivenessEngine:
         self.input_names = self._resolve_input_names()
         self.num_inputs = len(self.model.inputs)
         self._sizes = [self._input_size(inp) for inp in self.model.inputs]
-        self._fft_index = self._resolve_fft_index()
+        # Jenis tiap input ("rgb" / "fft") agar model RGB-only, FFT-only, dan
+        # Dual-Stream bisa memakai pipeline yang sama.
+        self._input_kinds = self._resolve_input_kinds()
+        self._fft_index = self._input_kinds.index("fft") if "fft" in self._input_kinds else None
+        self.stream_kind = self._resolve_stream_kind()
+        self.fft_mode = self._resolve_fft_mode()
 
         self.preprocessor = FacePreprocessor(
             model_asset_path=str(face_model_path),
@@ -298,18 +303,67 @@ class LivenessEngine:
         # Konvensi project: input kedua adalah FFT.
         return 1
 
+    @staticmethod
+    def _stream_kind(name: str) -> str:
+        """Tebak isi input dari namanya: 'fft' atau 'rgb'."""
+        keywords = ("fft", "freq", "spectrum", "spectral")
+        return "fft" if any(keyword in name.lower() for keyword in keywords) else "rgb"
+
+    def _resolve_input_kinds(self) -> list[str]:
+        kinds = [self._stream_kind(name) for name in self.input_names]
+        # Konvensi project: bila ada dua input dan nama FFT tidak terdeteksi,
+        # input kedua dianggap FFT (model Dual-Stream lama).
+        if self.num_inputs >= 2 and "fft" not in kinds:
+            kinds[1] = "fft"
+        return kinds
+
+    def _resolve_stream_kind(self) -> str:
+        if self.num_inputs >= 2:
+            return "dual"
+        return self._input_kinds[0] if self._input_kinds else "rgb"
+
+    def _resolve_fft_mode(self) -> str:
+        """Pilih cara membentuk FFT sesuai model.
+
+        Model Dual-Stream dilatih dengan ``20*log`` magnitudo, sedangkan model
+        FFT-only (input tunggal bernama fft) dilatih dengan magnitudo mentah.
+        Bisa dioverride lewat env ``FAS_FFT_MODE`` atau file sidecar
+        ``<nama-model>.json`` berisi ``{"fft_mode": "log"|"magnitude"}``.
+        """
+        override = os.environ.get("FAS_FFT_MODE", "").strip().lower()
+        if override in ("log", "magnitude"):
+            return override
+
+        sidecar = self.model_path.with_suffix(".json")
+        if sidecar.exists() and sidecar.name != "config.json":
+            try:
+                import json
+
+                with open(sidecar, "r", encoding="utf-8") as handle:
+                    mode = str(json.load(handle).get("fft_mode", "")).lower()
+                if mode in ("log", "magnitude"):
+                    return mode
+            except Exception:
+                pass
+
+        if self.num_inputs == 1 and self._input_kinds and self._input_kinds[0] == "fft":
+            return "magnitude"
+        return "log"
+
+    def _size_for(self, kind: str) -> tuple[int, int]:
+        for index, current in enumerate(self._input_kinds):
+            if current == kind:
+                return self._sizes[index]
+        # Model FFT-only tidak punya input RGB; pakai ukuran input yang ada.
+        return self._sizes[0] if self._sizes else DEFAULT_INPUT_SIZE
+
     @property
     def rgb_size(self) -> tuple[int, int]:
-        if self.num_inputs == 1:
-            return self._sizes[0]
-        rgb_index = 0 if self._fft_index != 0 else 1
-        return self._sizes[rgb_index]
+        return self._size_for("rgb")
 
     @property
     def fft_size(self) -> tuple[int, int]:
-        if self._fft_index is None:
-            return self.rgb_size
-        return self._sizes[self._fft_index]
+        return self._size_for("fft")
 
     def _warmup(self) -> None:
         """Satu inferensi dummy agar frame pertama tidak terasa lambat."""
@@ -325,18 +379,23 @@ class LivenessEngine:
     def _run_model(self, rgb: np.ndarray, fft: np.ndarray) -> float:
         import tensorflow as tf
 
-        if self.num_inputs >= 2:
-            feed: dict[str, tf.Tensor] = {}
-            for index, name in enumerate(self.input_names):
-                image = fft if index == self._fft_index else rgb
-                feed[name] = tf.convert_to_tensor(np.expand_dims(image.astype(np.float32), axis=0))
+        if len(self.input_names) == 1:
+            image = fft if self._input_kinds[0] == "fft" else rgb
+            model_input: Any = tf.convert_to_tensor(
+                np.expand_dims(image.astype(np.float32), axis=0)
+            )
         else:
-            feed = {self.input_names[0]: tf.convert_to_tensor(np.expand_dims(rgb.astype(np.float32), axis=0))}
+            model_input = {}
+            for index, name in enumerate(self.input_names):
+                image = fft if self._input_kinds[index] == "fft" else rgb
+                model_input[name] = tf.convert_to_tensor(
+                    np.expand_dims(image.astype(np.float32), axis=0)
+                )
 
         try:
-            output = self._predict_step(feed)
+            output = self._predict_step(model_input)
         except Exception:
-            output = self.model(feed, training=False)
+            output = self.model(model_input, training=False)
 
         score = float(np.asarray(output).reshape(-1)[0])
         if not np.isfinite(score):
@@ -345,7 +404,7 @@ class LivenessEngine:
 
     def predict(self, frame_bgr: np.ndarray) -> DetectionResult:
         """Jalankan pipeline lengkap untuk satu frame BGR."""
-        processed = self.preprocessor.process_frame(frame_bgr, return_bbox=True)
+        processed = self.preprocessor.process_frame(frame_bgr, return_bbox=True, fft_mode=self.fft_mode)
         if processed is None:
             return DetectionResult(ok=False, message="No face detected")
 
@@ -384,7 +443,12 @@ class LivenessEngine:
             "inputs": inputs,
             "outputs": outputs,
             "params": int(self.model.count_params()),
-            "stream": "dual-stream (RGB + FFT)" if self.num_inputs >= 2 else "single-stream (RGB)",
+            "stream": {
+                "dual": "dual-stream (RGB + FFT)",
+                "fft": "single-stream (FFT)",
+                "rgb": "single-stream (RGB)",
+            }.get(self.stream_kind, "unknown"),
+            "fft_mode": self.fft_mode,
         }
 
 
@@ -729,6 +793,150 @@ def discover_models() -> list[Path]:
     return _discover_model_files(MODELS_DIR)
 
 
+VARIANT_LABELS = {
+    "dual": "Dual-Stream (RGB+FFT)",
+    "rgb": "RGB-only",
+    "fft": "FFT-only",
+}
+VARIANT_SHORT = {"dual": "Dual-Stream", "rgb": "RGB-only", "fft": "FFT-only"}
+VARIANT_ORDER = ("dual", "rgb", "fft")
+
+
+def model_variant(path: Path) -> str:
+    """Tebak varian model dari nama file (dual / rgb / fft)."""
+    stem = Path(path).stem.lower()
+    if "dual" in stem:
+        return "dual"
+    if "fft" in stem:
+        return "fft"
+    if "rgb" in stem:
+        return "rgb"
+    return "other"
+
+
+def model_fold(path: Path) -> int | None:
+    import re
+
+    match = re.search(r"fold[_-]?(\d+)", Path(path).stem.lower())
+    return int(match.group(1)) if match else None
+
+
+def pick_variant_models(
+    model_files: list[Path], active_path: Path | None = None
+) -> dict[str, Path]:
+    """Satu file .keras per varian, utamakan fold yang sama dengan model aktif."""
+    active_fold = model_fold(active_path) if active_path is not None else None
+    best: dict[str, tuple[tuple, Path]] = {}
+    for path in model_files:
+        path = Path(path)
+        if path.suffix.lower() != ".keras":
+            continue
+        variant = model_variant(path)
+        if variant not in VARIANT_SHORT:
+            continue
+        fold = model_fold(path)
+        rank = (fold == active_fold, fold if fold is not None else -1)
+        if variant not in best or rank > best[variant][0]:
+            best[variant] = (rank, path)
+    return {variant: item[1] for variant, item in best.items()}
+
+
+def engine_badge(engine: LivenessEngine | None, model_path: Path | None = None) -> str | None:
+    if engine is None:
+        return None
+    parts = [VARIANT_SHORT.get(engine.stream_kind, "Model")]
+    fold = model_fold(model_path) if model_path is not None else None
+    if fold is not None:
+        parts.append(f"Fold {fold}")
+    if engine.stream_kind in ("dual", "fft"):
+        parts.append(f"FFT {engine.fft_mode}")
+    return " \u00b7 ".join(parts)
+
+
+def model_catalog(model_files: list[Path]) -> dict[str, dict[int, Path]]:
+    """Kelompokkan file model menjadi ``{varian: {fold: path}}``."""
+    catalog: dict[str, dict[int, Path]] = {}
+    for path in model_files:
+        path = Path(path)
+        variant = model_variant(path)
+        fold = model_fold(path)
+        if variant not in VARIANT_SHORT or fold is None:
+            continue
+        catalog.setdefault(variant, {})[fold] = path
+    return catalog
+
+
+def default_variant_fold(
+    catalog: dict[str, dict[int, Path]],
+) -> tuple[str | None, int | None]:
+    """Default: Dual-Stream, fold 6 (atau fold tertinggi yang tersedia)."""
+    if not catalog:
+        return None, None
+    if "dual" in catalog:
+        variant = "dual"
+    else:
+        variant = next(item for item in VARIANT_ORDER if item in catalog)
+    folds = sorted(catalog[variant])
+    fold = 6 if 6 in folds else folds[-1]
+    return variant, fold
+
+
+def render_model_selector(
+    model_files: list[Path], catalog: dict[str, dict[int, Path]]
+) -> Path:
+    """Selector Varian + Fold di sidebar; fallback ke daftar file."""
+    if catalog:
+        variants = [item for item in VARIANT_ORDER if item in catalog]
+        default_variant, default_fold = default_variant_fold(catalog)
+        variant = st.selectbox(
+            "Varian model",
+            variants,
+            index=variants.index(default_variant),
+            format_func=lambda value: VARIANT_LABELS.get(value, value),
+            key="model_variant",
+        )
+
+        folds = sorted(catalog[variant])
+        fold_index = (
+            folds.index(default_fold) if default_fold in folds else len(folds) - 1
+        )
+        # Satu pilihan fold dipakai bersama semua varian agar perbandingan
+        # tetap apple-to-apple saat varian diganti.
+        stored_fold = st.session_state.get("model_fold")
+        if stored_fold is not None and stored_fold not in folds:
+            st.session_state["model_fold"] = folds[fold_index]
+        fold = st.selectbox(
+            "Fold",
+            folds,
+            index=fold_index,
+            format_func=lambda value: f"Fold {value}",
+            key="model_fold",
+        )
+
+        path = catalog[variant][fold]
+        total = sum(len(items) for items in catalog.values())
+        st.caption(
+            f"Model: `{path.name}`  \n"
+            f"{total} file \u00b7 {len(catalog)} varian \u00b7 "
+            f"fold {min(folds)}\u2013{max(folds)}"
+        )
+        return path
+
+    if model_files:
+        labels = [path.name for path in model_files]
+        selected = st.selectbox("Bobot model", labels, key="model_file_fallback")
+        path = model_files[labels.index(selected)]
+        st.caption(f"Model: `{path}`")
+        return path
+
+    st.warning(
+        "Folder `models/` kosong. Letakkan file `.keras` di dalamnya "
+        "(mis. `models/dual_fold/dual_fold_6.keras`)."
+    )
+    raw_path = st.text_input("Path bobot", value=str(DEFAULT_MODEL_PATH))
+    return resolve_path(raw_path)
+
+
 def resolve_path(raw: str) -> Path:
     path = Path(raw).expanduser()
     if not path.is_absolute():
@@ -981,6 +1189,11 @@ html, body, .stApp {
 }
 .app-panel-top { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
 .app-panel-top .app-chip { background: var(--white); }
+.app-model-badge {
+    display: flex; align-items: center; gap: 0.4rem;
+    margin-top: 0.32rem; font-size: 0.64rem; color: var(--secondary); font-weight: 600;
+}
+.app-model-badge .app-chip { background: var(--white); font-size: 0.6rem; }
 .app-verdict {
     display: flex; align-items: center; gap: 0.5rem;
     margin: 0.4rem 0 0.15rem;
@@ -1319,7 +1532,12 @@ def _identity_markup(snapshot: LiveSnapshot) -> str:
     """
 
 
-def render_side_panel(snapshot: LiveSnapshot | None, threshold: float, active: bool) -> None:
+def render_side_panel(
+    snapshot: LiveSnapshot | None,
+    threshold: float,
+    active: bool,
+    model_badge: str | None = None,
+) -> None:
     if snapshot is None or not active:
         snapshot = _fallback_snapshot()
 
@@ -1336,6 +1554,15 @@ def render_side_panel(snapshot: LiveSnapshot | None, threshold: float, active: b
     if not waiting and status != "SPOOF" and snapshot.spoof_score >= threshold * 0.75:
         bar = "#FDCA4B"
 
+    badge_html = ""
+    if model_badge:
+        badge_html = (
+            '<div class="app-model-badge">'
+            '<span class="app-mono">Model</span>'
+            f'<span class="app-chip">{html.escape(model_badge)}</span>'
+            "</div>"
+        )
+
     render_html(
         f"""
         <aside class="app-panel">
@@ -1343,6 +1570,7 @@ def render_side_panel(snapshot: LiveSnapshot | None, threshold: float, active: b
                 <span class="app-mono">Hasil live</span>
                 <span class="app-chip">Ambang {threshold * 100:.0f}%</span>
             </div>
+            {badge_html}
             <div class="app-verdict" style="color: {tone};">
                 <span class="app-verdict-dot" style="background: {dot};"></span>
                 {status_text}
@@ -1403,7 +1631,126 @@ def schedule_live_refresh(interval_seconds: float) -> None:
     st.rerun()
 
 
-def render_model_tab(engine: LivenessEngine | None, engine_error: str | None, model_path: Path) -> None:
+def render_compare_section(
+    active_path: Path,
+    live_state: LiveState | None,
+    threshold: float,
+    margin_ratio: float,
+) -> None:
+    """Jalankan RGB-only, FFT-only, dan Dual-Stream pada gambar yang sama."""
+    st.divider()
+    st.markdown("### Bandingkan model")
+    st.caption(
+        "Jalankan ketiga varian pada gambar yang sama. Skor >= ambang dianggap spoof."
+    )
+
+    source = st.radio(
+        "Sumber gambar",
+        ["Snapshot terakhir", "Unggah gambar"],
+        horizontal=True,
+        key="compare_source",
+    )
+
+    image_bgr: np.ndarray | None = None
+    if source == "Unggah gambar":
+        uploaded = st.file_uploader(
+            "Pilih gambar", type=["jpg", "jpeg", "png"], key="compare_upload"
+        )
+        if uploaded is not None:
+            buffer = np.frombuffer(uploaded.getvalue(), dtype=np.uint8)
+            image_bgr = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
+            if image_bgr is None:
+                st.error("Gambar tidak dapat dibaca.")
+    else:
+        snapshot = live_state.snapshot() if live_state is not None else None
+        if snapshot is not None and snapshot.face_rgb is not None:
+            image_bgr = cv2.cvtColor(snapshot.face_rgb, cv2.COLOR_RGB2BGR)
+        else:
+            st.info(
+                "Belum ada snapshot. Ambil frame di tab Live viewport "
+                "atau pilih 'Unggah gambar'."
+            )
+
+    if st.button("Bandingkan sekarang", type="primary", key="compare_run"):
+        if image_bgr is None:
+            st.warning("Pilih gambar terlebih dahulu.")
+            return
+
+        variant_models = pick_variant_models(discover_models(), active_path)
+        if not variant_models:
+            st.warning("Tidak ada file model .keras yang bisa dibandingkan.")
+            return
+
+        rows: list[dict[str, Any]] = []
+        missing = [v for v in VARIANT_ORDER if v not in variant_models]
+        with st.spinner("Menjalankan ketiga model..."):
+            for variant in VARIANT_ORDER:
+                path = variant_models.get(variant)
+                if path is None:
+                    continue
+                try:
+                    compared = load_engine(
+                        str(path), str(FACE_MODEL_PATH), float(margin_ratio)
+                    )
+                    started = time.perf_counter()
+                    result = compared.predict(image_bgr)
+                    elapsed = (time.perf_counter() - started) * 1000
+                    score = float(result.spoof_score)
+                    rows.append(
+                        {
+                            "Model": VARIANT_SHORT[variant],
+                            "File": path.name,
+                            "Skor spoof": round(score, 4),
+                            "Status": "Spoof" if score >= threshold else "Real",
+                            "Waktu (ms)": round(elapsed, 1),
+                        }
+                    )
+                except Exception as exc:  # pragma: no cover - tergantung model
+                    rows.append(
+                        {
+                            "Model": VARIANT_SHORT[variant],
+                            "File": path.name,
+                            "Skor spoof": None,
+                            "Status": f"Gagal: {exc}",
+                            "Waktu (ms)": None,
+                        }
+                    )
+
+        if rows:
+            st.dataframe(rows, hide_index=True, use_container_width=True)
+            chart_data = {
+                row["Model"]: row["Skor spoof"]
+                for row in rows
+                if isinstance(row["Skor spoof"], float)
+            }
+            if chart_data:
+                try:
+                    import pandas as pd
+
+                    frame = pd.DataFrame(
+                        {"Skor spoof": list(chart_data.values())},
+                        index=list(chart_data.keys()),
+                    )
+                    st.bar_chart(frame, height=220)
+                except Exception:
+                    pass
+            st.caption(f"Ambang keputusan: {threshold * 100:.0f}%.")
+        if missing:
+            st.caption(
+                "Belum ada model untuk: "
+                + ", ".join(VARIANT_SHORT[v] for v in missing)
+                + "."
+            )
+
+
+def render_model_tab(
+    engine: LivenessEngine | None,
+    engine_error: str | None,
+    model_path: Path,
+    live_state: LiveState | None = None,
+    threshold: float = 0.5,
+    margin_ratio: float = 0.15,
+) -> None:
     render_html(
         """
         <div class="app-model-head">
@@ -1419,10 +1766,20 @@ def render_model_tab(engine: LivenessEngine | None, engine_error: str | None, mo
         return
 
     info = engine.describe()
-    col1, col2, col3 = st.columns(3)
+    fft_mode = info.get("fft_mode", "-") if engine.stream_kind in ("dual", "fft") else "-"
+    col1, col2, col3, col4 = st.columns(4)
     col1.metric("Total parameter", f"{info['params']:,}")
     col2.metric("Jumlah input", len(info["inputs"]))
     col3.metric("Jenis stream", info["stream"])
+    col4.metric("Mode FFT", fft_mode)
+
+    active_variant = model_variant(model_path)
+    active_fold = model_fold(model_path)
+    descriptor = VARIANT_LABELS.get(active_variant, info["stream"])
+    fold_text = f" \u00b7 Fold {active_fold}" if active_fold is not None else ""
+    st.caption(
+        f"Model aktif: `{Path(info['path']).name}` \u00b7 {descriptor}{fold_text}"
+    )
 
     left, right = st.columns(2)
     with left:
@@ -1432,6 +1789,8 @@ def render_model_tab(engine: LivenessEngine | None, engine_error: str | None, mo
         st.markdown("**Output tensor**")
         st.table(info["outputs"])
     st.caption(f"Bobot dimuat dari: {info['path']}")
+
+    render_compare_section(model_path, live_state, threshold, margin_ratio)
 
 
 @st.cache_resource(show_spinner=False)
@@ -1917,12 +2276,7 @@ def main() -> None:
     margin_ratio = float(preprocessing_cfg.get("margin_ratio", 0.15))
 
     model_files = discover_models()
-    preferred_model = resolve_default_model_path(MODELS_DIR)
-    default_index = 0
-    for index, path in enumerate(model_files):
-        if path == preferred_model or path.name == preferred_model.name:
-            default_index = index
-            break
+    catalog = model_catalog(model_files)
 
     with st.sidebar:
         st.header("Kontrol")
@@ -1934,19 +2288,7 @@ def main() -> None:
 
         source = st.radio("Sumber video", source_options, index=0)
 
-        if model_files:
-            labels = [path.name for path in model_files]
-            selected_name = st.selectbox("Bobot model", labels, index=default_index)
-            model_path = model_files[labels.index(selected_name)]
-        else:
-            st.warning(
-                "Folder `models/` kosong. Letakkan `model.keras` (disarankan) "
-                "atau `model.weights.h5` di sana."
-            )
-            raw_path = st.text_input("Path bobot", value=str(preferred_model))
-            model_path = resolve_path(raw_path)
-
-        st.caption(f"Model: `{model_path}`")
+        model_path = render_model_selector(model_files, catalog)
 
         threshold = st.slider(
             "Ambang spoof",
@@ -2002,6 +2344,8 @@ def main() -> None:
             engine, engine_error = get_engine(model_path, margin_ratio, reload_clicked)
     else:
         engine_error = f"Model weights not found: {model_path}"
+
+    model_badge = engine_badge(engine, model_path)
 
     settings = get_runtime_settings(
         threshold,
@@ -2123,6 +2467,7 @@ def main() -> None:
                 display_snapshot if display_snapshot is not None else live_state.snapshot(),
                 threshold,
                 active=display_snapshot is not None or is_live,
+                model_badge=model_badge,
             )
 
             preview_snapshot = display_snapshot
@@ -2136,7 +2481,14 @@ def main() -> None:
                 schedule_live_refresh(2.0)
 
     with tab_model:
-        render_model_tab(engine, engine_error, model_path)
+        render_model_tab(
+            engine,
+            engine_error,
+            model_path,
+            live_state=live_state,
+            threshold=threshold,
+            margin_ratio=margin_ratio,
+        )
 
     with tab_registration:
         render_registration_tab(engine, threshold)
