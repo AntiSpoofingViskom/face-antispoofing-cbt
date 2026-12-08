@@ -888,39 +888,40 @@ def render_model_selector(
     if catalog:
         variants = [item for item in VARIANT_ORDER if item in catalog]
         default_variant, default_fold = default_variant_fold(catalog)
-        col_var, col_fold = st.columns([3, 2], gap="small")
-        with col_var:
-            variant = st.selectbox(
-                "Varian model",
-                variants,
-                index=variants.index(default_variant),
-                format_func=lambda value: VARIANT_SHORT.get(value, value),
-                key="model_variant",
-            )
+        with st.container(key="model_picker"):
+            col_var, col_fold = st.columns([3, 2], gap="small")
+            with col_var:
+                variant = st.selectbox(
+                    "Varian model",
+                    variants,
+                    index=variants.index(default_variant),
+                    format_func=lambda value: VARIANT_SHORT.get(value, value),
+                    key="model_variant",
+                )
 
-        folds = sorted(catalog[variant])
-        fold_index = (
-            folds.index(default_fold) if default_fold in folds else len(folds) - 1
-        )
-        # Satu pilihan fold dipakai bersama semua varian agar perbandingan
-        # tetap apple-to-apple saat varian diganti.
-        stored_fold = st.session_state.get("model_fold")
-        if stored_fold is not None and stored_fold not in folds:
-            st.session_state["model_fold"] = folds[fold_index]
-        with col_fold:
-            fold = st.selectbox(
-                "Fold",
-                folds,
-                index=fold_index,
-                format_func=lambda value: f"Fold {value}",
-                key="model_fold",
+            folds = sorted(catalog[variant])
+            fold_index = (
+                folds.index(default_fold) if default_fold in folds else len(folds) - 1
             )
+            # Satu pilihan fold dipakai bersama semua varian agar perbandingan
+            # tetap apple-to-apple saat varian diganti.
+            stored_fold = st.session_state.get("model_fold")
+            if stored_fold is not None and stored_fold not in folds:
+                st.session_state["model_fold"] = folds[fold_index]
+            with col_fold:
+                fold = st.selectbox(
+                    "Fold",
+                    folds,
+                    index=fold_index,
+                    format_func=lambda value: f"Fold {value}",
+                    key="model_fold",
+                )
 
-        path = catalog[variant][fold]
-        total = sum(len(items) for items in catalog.values())
-        st.caption(
-            f"`{path.name}` \u00b7 {total} model \u00b7 fold {min(folds)}\u2013{max(folds)}"
-        )
+            path = catalog[variant][fold]
+            total = sum(len(items) for items in catalog.values())
+            st.caption(
+                f"`{path.name}` \u00b7 {total} model \u00b7 fold {min(folds)}\u2013{max(folds)}"
+            )
         return path
 
     if model_files:
@@ -1267,18 +1268,44 @@ html, body, .stApp {
 .st-key-app_previews {
     background: var(--white) !important;
     border-radius: var(--radius) !important;
-    padding: 0.5rem 0.7rem 0.54rem !important;
+    padding: 0.5rem 0.8rem 0.85rem !important;
     box-shadow: 0 12px 30px rgba(24, 64, 147, 0.08) !important;
     margin-top: 0.05rem;
+    overflow: hidden !important;
+    box-sizing: border-box;
 }
 .st-key-app_previews [data-testid="stVerticalBlock"] { gap: 0.22rem !important; }
-.st-key-app_previews [data-testid="stHorizontalBlock"] { gap: 0.45rem !important; }
+.st-key-app_previews [data-testid="stHorizontalBlock"] {
+    gap: 0.45rem !important;
+    flex-wrap: nowrap !important;
+    justify-content: center !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    box-sizing: border-box;
+}
+/* Dua kotak selalu muat berdampingan, tidak melewati kartu, dan tidak melar. */
+.st-key-app_previews [data-testid="stColumn"] {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    width: auto !important;
+    max-width: 240px !important;
+    overflow: hidden;
+}
+.st-key-app_previews [data-testid="stImage"],
+.st-key-app_previews [data-testid="stMarkdownContainer"] {
+    max-width: 100% !important;
+}
+/* Netralkan offset negatif bawaan Streamlit agar kotak tidak terpotong kartu. */
+.st-key-app_previews [data-testid="stMarkdownContainer"] {
+    margin-bottom: 0 !important;
+}
 .st-key-app_previews [data-testid="stImage"] { margin: 0 !important; }
 .st-key-app_previews [data-testid="stImage"] img {
     width: 100% !important;
-    height: clamp(82px, calc(100vh - 515px), 170px) !important;
+    max-width: 100% !important;
+    height: clamp(78px, calc(100vh - 545px), 150px) !important;
     object-fit: cover !important;
-    border-radius: 12px !important;
+    border-radius: 16px !important;
     background: var(--surface);
     box-shadow: 0 2px 10px rgba(9, 31, 80, 0.08);
 }
@@ -1289,8 +1316,11 @@ html, body, .stApp {
 }
 .app-prev-head { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
 .app-thumb-empty {
-    height: clamp(82px, calc(100vh - 515px), 170px);
-    border-radius: 14px;
+    height: clamp(78px, calc(100vh - 545px), 150px);
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    border-radius: 16px;
     background: var(--surface);
     display: grid; place-items: center;
     color: var(--muted); font-size: 0.68rem; font-weight: 600;
@@ -1341,6 +1371,35 @@ html, body, .stApp {
 [data-testid="stSidebar"] {
     background: var(--page); border-right: none;
 }
+/* Batasi lebar sidebar saat di-drag agar label & pilihan tetap terbaca. */
+[data-testid="stSidebar"][data-collapsed="false"] {
+    min-width: 264px !important;
+    max-width: 372px !important;
+}
+/* Di sidebar sempit, Varian dan Fold otomatis turun ke baris berikutnya. */
+.st-key-model_picker [data-testid="stHorizontalBlock"] {
+    flex-wrap: wrap !important;
+    gap: 0.4rem !important;
+}
+.st-key-model_picker [data-testid="stColumn"] {
+    flex: 1 1 118px !important;
+    min-width: 118px !important;
+    width: auto !important;
+    max-width: 100% !important;
+}
+/* Caption nama model tidak boleh menumpuk widget di bawahnya. */
+.st-key-model_picker [data-testid="stElementContainer"]:has([data-testid="stCaptionContainer"]) {
+    height: auto !important;
+    min-height: 1rem;
+}
+.st-key-model_picker [data-testid="stCaptionContainer"] {
+    margin-bottom: 0 !important;
+}
+.st-key-model_picker [data-testid="stCaptionContainer"] p {
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+    line-height: 1.3 !important;
+}
 [data-testid="stSidebar"] > div:first-child { background: var(--page); }
 [data-testid="stSidebarHeader"] {
     height: 2.2rem !important;
@@ -1354,7 +1413,13 @@ html, body, .stApp {
 [data-testid="stSidebar"] h2 {
     font-family: 'Plus Jakarta Sans', sans-serif !important;
     font-size: 0.96rem; font-weight: 800; letter-spacing: -0.02em; color: var(--brand);
-    margin: 0 !important; padding-bottom: 0.35rem; border-bottom: 1px solid var(--strong);
+    margin: 0 0 0.1rem !important;
+    padding: 0 0 0.4rem !important;
+    border-bottom: 1px solid var(--strong);
+}
+/* Netralkan offset negatif bawaan Streamlit agar garis judul tidak menimpa label. */
+[data-testid="stSidebar"] [data-testid="stHeading"] [data-testid="stMarkdownContainer"] {
+    margin-bottom: 0 !important;
 }
 [data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {
     font-family: 'Space Grotesk', sans-serif !important;
