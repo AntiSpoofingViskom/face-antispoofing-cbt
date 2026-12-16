@@ -11,9 +11,10 @@ Catatan desain:
 * Inferensi berjalan di thread streamlit-webrtc, bukan di thread UI.
 * Hasil inferensi dibagikan ke UI lewat `LiveState` yang thread-safe.
 * Status panel di-refresh otomatis, sedangkan overlay pada video real-time.
-* UI memakai kartu membulat, aksen hijau, dan tipografi Plus Jakarta Sans.
+* Arah visual mengikuti design.md.
 """
 from __future__ import annotations
+import base64
 import html
 import importlib
 import os
@@ -484,7 +485,7 @@ def build_snapshot(
 
     is_spoof = score >= threshold
     confidence = score * 100.0 if is_spoof else (1.0 - score) * 100.0
-    label = "PALSU (SPOOF)" if is_spoof else "ASLI (BONAFIDE)"
+    label = "SPOOF" if is_spoof else "ASLI"
     window_note = f"avg over {max(1, window)} frames" if window > 1 else "this frame"
 
     return LiveSnapshot(
@@ -584,73 +585,24 @@ def draw_overlay(
         # cv2.putText only supports ASCII characters.
         return text.encode("ascii", "ignore").decode("ascii")
 
-    terracotta = (59, 97, 200)   # #c8613b in BGR
-    charcoal = (43, 36, 32)      # #20242b in BGR
-    white = (255, 255, 255)
-
-    def chip(
-        text: str,
-        origin_x: int,
-        origin_y: int,
-        scale: float = 0.45,
-        text_color: tuple[int, int, int] = charcoal,
-    ) -> None:
-        (text_w, text_h), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_DUPLEX, scale, 1)
-        pad_x, pad_y = 9, 6
-        x1 = max(0, min(origin_x, width - text_w - pad_x * 2 - 2))
-        y1 = max(0, min(origin_y, height - text_h - pad_y * 2 - 2))
-        x2, y2 = x1 + text_w + pad_x * 2, y1 + text_h + pad_y * 2
-
-        cv2.rectangle(image, (x1, y1), (x2, y2), white, -1)
-        cv2.rectangle(image, (x1, y1), (x2, y2), terracotta, 1, cv2.LINE_AA)
-        cv2.putText(
-            image,
-            text,
-            (x1 + pad_x, y1 + pad_y + text_h),
-            cv2.FONT_HERSHEY_DUPLEX,
-            scale,
-            text_color,
-            1,
-            cv2.LINE_AA,
-        )
-
-    if snapshot.bbox is not None:
-        x1, y1, x2, y2 = snapshot.bbox
-        x1, y1 = max(0, x1), max(0, y1)
-        x2, y2 = min(width - 1, x2), min(height - 1, y2)
-        if x2 > x1 and y2 > y1:
-            cv2.rectangle(image, (x1, y1), (x2, y2), terracotta, 2, cv2.LINE_AA)
-            label = ascii_only(f"{snapshot.label.upper()}  {snapshot.confidence:.0f}%")
-            (chip_w, chip_h), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_DUPLEX, 0.45, 1)
-            chip(label, x1, max(0, y1 - chip_h - 16))
-
-    # Status chip di pojok kiri atas
-    status = ascii_only(snapshot.label.upper())
-    chip(status, 16, 16)
-
-    # FPS badge di pojok kanan atas agar selalu tampak jelas dan tidak terpotong
-    fps_val = max(0.0, fps)
-    fps_text = ascii_only(f"{fps_val:.1f} FPS")
-    (fps_w, fps_h), _ = cv2.getTextSize(fps_text, cv2.FONT_HERSHEY_DUPLEX, 0.40, 1)
-    pad_x, pad_y = 8, 5
-    x1 = max(0, width - fps_w - pad_x * 2 - 16)
-    y1 = 16
-    x2, y2 = x1 + fps_w + pad_x * 2, y1 + fps_h + pad_y * 2
-
-    # Gambar kotak background putih dengan border terracotta
-    cv2.rectangle(image, (x1, y1), (x2, y2), white, -1)
-    cv2.rectangle(image, (x1, y1), (x2, y2), terracotta, 1, cv2.LINE_AA)
-    cv2.putText(
-        image,
-        fps_text,
-        (x1 + pad_x, y1 + pad_y + fps_h),
-        cv2.FONT_HERSHEY_DUPLEX,
-        0.40,
-        charcoal,
-        1,
-        cv2.LINE_AA,
-    )
-
+    if snapshot.bbox is None:
+        return image
+    x1, y1, x2, y2 = snapshot.bbox
+    x1, y1 = max(0, x1), max(0, y1)
+    x2, y2 = min(width - 1, x2), min(height - 1, y2)
+    if x2 <= x1 or y2 <= y1:
+        return image
+    color = {"REAL": (58, 102, 23), "SPOOF": (26, 32, 168)}.get(snapshot.status, (255, 255, 255))
+    arm = max(12, min(x2 - x1, y2 - y1) // 5)
+    for x, y, dx, dy in ((x1, y1, 1, 1), (x2, y1, -1, 1), (x1, y2, 1, -1), (x2, y2, -1, -1)):
+        for end in ((x + dx * arm, y), (x, y + dy * arm)):
+            cv2.line(image, (x, y), end, (255, 255, 255), 7, cv2.LINE_AA)
+            cv2.line(image, (x, y), end, color, 3, cv2.LINE_AA)
+    text = ascii_only(snapshot.label)
+    (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_DUPLEX, 0.6, 1)
+    top = max(0, y1 - th - 20)
+    cv2.rectangle(image, (x1, top), (x1 + tw + 16, top + th + 12), color, -1)
+    cv2.putText(image, text, (x1 + 8, top + th + 6), cv2.FONT_HERSHEY_DUPLEX, 0.6, (255, 255, 255), 1, cv2.LINE_AA)
     return image
 
 
@@ -985,547 +937,87 @@ def render_html(markup: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# STYLE APLIKASI (kartu membulat, aksen hijau, tipografi kuat)
+# STYLE APLIKASI (lihat design.md)
 # ---------------------------------------------------------------------------
 APP_CSS = """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap');
-
-:root {
-    --page: #F3F5FC;
-    --surface: #E5E9FB;
-    --strong: #CED5F6;
-    --brand: #184093;
-    --brand-hover: #3D60A8;
-    --secondary: #4664AA;
-    --muted: #788FC3;
-    --cta: #00A806;
-    --cta-hover: #90E293;
-    --cta-ink: #011A02;
-    --hl: #FDCA4B;
-    --hl-ink: #3C2E08;
-    --danger: #CF3B2B;
-    --danger-soft: #FDECEB;
-    --white: #FFFFFF;
-    --radius: 24px;
-}
-
-html, body, .stApp {
-    background: var(--page) !important;
-    color: var(--brand) !important;
-    font-family: 'Space Grotesk', 'Helvetica Neue', Arial, sans-serif !important;
-    -webkit-font-smoothing: antialiased;
-    overflow-x: hidden !important;
-}
-.stApp :is(h1, h2, h3, h4, h5, h6) {
-    font-family: 'Plus Jakarta Sans', 'Helvetica Neue', Arial, sans-serif !important;
-}
-[data-testid="stHeader"] { background: transparent; height: 0; pointer-events: none; }
-[data-testid="stToolbar"], [data-testid="stDecoration"], [data-testid="stStatusWidget"], #MainMenu, footer {
-    display: none !important;
-}
-/* Toolbar tetap ada agar tombol buka/tutup sidebar tidak ikut hilang. */
-[data-testid="stToolbar"] {
-    display: flex !important;
-    visibility: hidden !important;
-    pointer-events: none !important;
-}
-/* Sembunyikan container kosong dari st.html(APP_CSS) agar tidak menambah celah vertikal. */
-[data-testid="stElementContainer"]:has(> [data-testid="stHtml"] > style:only-child) {
-    display: none !important;
-    margin: 0 !important;
-}
-[data-testid="stExpandSidebarButton"] {
-    position: fixed !important;
-    top: 0.78rem !important;
-    left: 1.85rem !important;
-    z-index: 1000000 !important;
-    display: inline-flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    width: 32px !important;
-    height: 32px !important;
-    min-width: 32px !important;
-    padding: 0 !important;
-    border: 1px solid var(--strong) !important;
-    border-radius: 999px !important;
-    background: var(--white) !important;
-    color: var(--brand) !important;
-    visibility: visible !important;
-    pointer-events: auto !important;
-    box-shadow: 0 2px 8px rgba(9, 31, 80, 0.14) !important;
-    transition: background 0.2s ease;
-}
-[data-testid="stExpandSidebarButton"]:hover { background: var(--surface) !important; }
-[data-testid="stExpandSidebarButton"] [data-testid="stIconMaterial"] {
-    color: var(--brand) !important; font-size: 18px !important;
-}
-.stApp:has([data-testid="stSidebar"][data-collapsed="true"]) .app-nav {
-    padding-left: 3.1rem;
-}
-[data-testid="stSidebarCollapseButton"],
-[data-testid="stSidebarCollapseButton"] button {
-    visibility: visible !important;
-}
-[data-testid="stSidebarCollapseButton"] button {
-    width: 28px !important; height: 28px !important;
-    border: 1px solid var(--strong) !important; border-radius: 999px !important;
-    background: var(--white) !important;
-    box-shadow: 0 2px 8px rgba(9, 31, 80, 0.10);
-}
-[data-testid="stSidebarCollapseButton"] button:hover { background: var(--surface) !important; }
-[data-testid="stSidebarCollapseButton"] [data-testid="stIconMaterial"] {
-    color: var(--brand) !important; font-size: 18px !important;
-}
-[data-testid="stMain"] {
-    background: var(--page);
-    overflow-x: hidden !important;
-}
-.block-container,
-[data-testid="stMainBlockContainer"] {
-    max-width: 1440px;
-    padding: 0.45rem 1.4rem 0.4rem !important;
-}
-
-/* ---------- navbar pil ---------- */
-.app-nav {
-    display: flex; align-items: center; gap: 1rem;
-    background: rgba(255, 255, 255, 0.97);
-    border-radius: var(--radius);
-    padding: 0.4rem 0.65rem 0.4rem 0.8rem;
-    box-shadow: 0 6px 20px rgba(9, 31, 80, 0.11);
-    margin-bottom: 0.38rem;
-}
-.app-brand { display: flex; align-items: center; gap: 0.52rem; min-width: 0; }
-.app-logo {
-    width: 28px; height: 28px; border-radius: 9px; flex: 0 0 auto;
-    display: grid; place-items: center;
-    background: linear-gradient(135deg, var(--brand) 10%, var(--cta) 130%);
-    color: var(--white);
-    font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 800; font-size: 0.86rem;
-}
-.app-brand-name {
-    font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 800;
-    font-size: 0.96rem; letter-spacing: -0.025em; color: var(--brand); white-space: nowrap;
-}
-.app-brand-sub {
-    color: var(--secondary); font-size: 0.72rem; font-weight: 500;
-    padding-left: 0.55rem; border-left: 1px solid var(--strong); white-space: nowrap;
-}
-.app-nav-meta { margin-left: auto; display: flex; align-items: center; gap: 0.35rem; }
-.app-chip {
-    display: inline-flex; align-items: center; gap: 0.3rem;
-    background: var(--surface); color: var(--brand);
-    border-radius: 999px; padding: 0.22rem 0.62rem;
-    font-size: 0.66rem; font-weight: 600; white-space: nowrap;
-}
-.app-chip--live { background: #DFF6DF; color: #0B6B0C; }
-.app-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: var(--cta); }
-
-/* ---------- hero ---------- */
-.app-hero {
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 1rem; margin: 0 0 0.32rem;
-}
-.app-hero-left { display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap; }
-.app-tag {
-    display: inline-block; border: 1px solid var(--strong); border-radius: 999px;
-    padding: 0.12rem 0.55rem; background: var(--white);
-    color: var(--secondary); font-size: 0.6rem; font-weight: 600;
-    letter-spacing: 0.01em; white-space: nowrap;
-}
-.app-hero h1 {
-    margin: 0;
-    font-family: 'Plus Jakarta Sans', sans-serif !important;
-    font-size: clamp(1.22rem, 1.7vw, 1.56rem);
-    font-weight: 800; line-height: 1.08; letter-spacing: -0.03em;
-    color: var(--brand);
-}
-.app-mark {
-    background: linear-gradient(transparent 60%, var(--hl) 60%);
-    padding: 0 0.12em;
-}
-.app-grad {
-    background: linear-gradient(105deg, var(--brand) 20%, var(--cta) 105%);
-    -webkit-background-clip: text; background-clip: text;
-    color: transparent;
-}
-.app-lead {
-    max-width: 350px; margin: 0;
-    font-size: 0.71rem; line-height: 1.35; color: var(--secondary); font-weight: 500;
-    text-align: right;
-}
-
-/* ---------- panel kamera ---------- */
-.st-key-app_viewport {
-    background: var(--white) !important;
-    border: none !important;
-    border-radius: var(--radius) !important;
-    padding: 0.55rem 0.7rem 0.62rem !important;
-    box-shadow: 0 16px 40px rgba(24, 64, 147, 0.09) !important;
-}
-.st-key-app_viewport [data-testid="stVerticalBlock"] { gap: 0.32rem; }
-.st-key-app_viewport iframe {
-    width: 100% !important;
-    height: clamp(250px, calc(100vh - 230px), 540px) !important;
-    border: 0 !important;
-    border-radius: 18px !important;
-    background: var(--surface) !important;
-}
-.st-key-app_viewport [data-testid="stIFrame"] {
-    height: clamp(250px, calc(100vh - 230px), 540px) !important;
-    border-radius: 18px !important;
-    overflow: hidden !important;
-}
-.st-key-app_viewport [data-testid="stImage"] img {
-    max-height: clamp(190px, calc(100vh - 295px), 440px) !important;
-    width: 100% !important;
-    object-fit: contain !important;
-    border-radius: 14px !important;
-}
-.app-vp-head {
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 0.8rem; padding: 0.02rem 0.15rem 0;
-}
-.app-mono {
-    font-family: 'Space Grotesk', sans-serif;
-    font-size: 0.61rem; font-weight: 600; letter-spacing: 0.14em;
-    text-transform: uppercase; color: var(--muted);
-}
-.app-state {
-    display: inline-flex; align-items: center; gap: 0.4rem;
-    background: var(--surface); color: var(--brand);
-    border-radius: 999px; padding: 0.22rem 0.6rem;
-    font-size: 0.66rem; font-weight: 600; white-space: nowrap;
-}
-.app-state-sep { width: 1px; height: 10px; background: var(--strong); margin: 0 0.1rem; }
-
-/* ---------- panel hasil ---------- */
-.app-panel {
-    background: var(--surface);
-    border-radius: var(--radius);
-    padding: 0.56rem 0.78rem 0.58rem;
-    box-shadow: 0 2px 0 rgba(255, 255, 255, 0.65) inset;
-}
-.app-panel-top {
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 0.4rem; flex-wrap: wrap;
-}
-.app-panel-chips {
-    display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap;
-}
-.app-panel-top .app-chip { background: var(--white); font-size: 0.61rem; padding: 0.18rem 0.54rem; }
-.app-verdict {
-    display: flex; align-items: center; gap: 0.45rem;
-    margin: 0.26rem 0 0.08rem;
-    font-family: 'Plus Jakarta Sans', sans-serif;
-    font-size: clamp(1.08rem, 1.38vw, 1.34rem);
-    font-weight: 800; letter-spacing: -0.025em; line-height: 1.1;
-}
-.app-verdict-dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
-.app-note {
-    margin: 0 0 0.28rem; font-size: 0.69rem; line-height: 1.3;
-    color: var(--secondary); font-weight: 500;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.app-identity {
-    display: flex; flex-direction: column; gap: 0.08rem;
-    background: var(--white); border-radius: 15px;
-    padding: 0.32rem 0.6rem 0.36rem; margin: 0 0 0.28rem;
-}
-.app-identity strong {
-    font-family: 'Plus Jakarta Sans', sans-serif;
-    font-size: 0.88rem; font-weight: 800; letter-spacing: -0.02em;
-    color: var(--brand); line-height: 1.2;
-}
-.app-identity--match { background: #EAF7EA; border: 1px solid #BFE6C0; }
-.app-identity--match strong { color: #0B6B0C; }
-.app-identity-meta {
-    display: flex; align-items: center; gap: 0.4rem;
-    font-size: 0.64rem; color: var(--secondary); font-weight: 600;
-}
-.app-identity-meta .app-chip { background: var(--white); }
-.app-identity-note { color: var(--secondary); font-size: 0.66rem; line-height: 1.3; font-weight: 500; }
-.app-meter { height: 7px; border-radius: 999px; background: var(--white); overflow: hidden; }
-.app-meter > span { display: block; height: 100%; border-radius: 999px; transition: width 0.3s ease; }
-.app-meter-row {
-    display: flex; justify-content: space-between; margin-top: 0.14rem;
-    font-size: 0.6rem; font-weight: 600; color: var(--secondary);
-}
-.app-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.28rem; margin-top: 0.32rem; }
-.app-stat { background: var(--white); border-radius: 13px; padding: 0.3rem 0.48rem 0.32rem; min-width: 0; }
-.app-stat span {
-    display: block; font-size: 0.51rem; font-weight: 600; letter-spacing: 0.08em;
-    text-transform: uppercase; color: var(--muted); white-space: nowrap;
-}
-.app-stat strong {
-    display: block; margin-top: 0.04rem;
-    font-family: 'Plus Jakarta Sans', sans-serif;
-    font-size: 0.9rem; font-weight: 800; letter-spacing: -0.02em; color: var(--brand);
-    font-variant-numeric: tabular-nums; white-space: nowrap;
-}
-/* ---------- grid preview kompak (RGB + FFT) ---------- */
-.st-key-app_previews {
-    background: var(--white) !important;
-    border-radius: var(--radius) !important;
-    padding: 0.5rem 0.8rem 0.85rem !important;
-    box-shadow: 0 12px 30px rgba(24, 64, 147, 0.08) !important;
-    margin-top: 0.05rem;
-    overflow: hidden !important;
-    box-sizing: border-box;
-}
-.st-key-app_previews [data-testid="stVerticalBlock"] { gap: 0.22rem !important; }
-.st-key-app_previews [data-testid="stHorizontalBlock"] {
-    gap: 0.45rem !important;
-    flex-wrap: nowrap !important;
-    justify-content: center !important;
-    width: 100% !important;
-    max-width: 100% !important;
-    box-sizing: border-box;
-}
-/* Dua kotak selalu muat berdampingan, tidak melewati kartu, dan tidak melar. */
-.st-key-app_previews [data-testid="stColumn"] {
-    flex: 1 1 0 !important;
-    min-width: 0 !important;
-    width: auto !important;
-    max-width: 240px !important;
-    overflow: hidden;
-}
-.st-key-app_previews [data-testid="stImage"],
-.st-key-app_previews [data-testid="stMarkdownContainer"] {
-    max-width: 100% !important;
-}
-/* Netralkan offset negatif bawaan Streamlit agar kotak tidak terpotong kartu. */
-.st-key-app_previews [data-testid="stMarkdownContainer"] {
-    margin-bottom: 0 !important;
-}
-.st-key-app_previews [data-testid="stImage"] { margin: 0 !important; }
-.st-key-app_previews [data-testid="stImage"] img {
-    width: 100% !important;
-    max-width: 100% !important;
-    height: clamp(78px, calc(100vh - 545px), 150px) !important;
-    object-fit: cover !important;
-    border-radius: 16px !important;
-    background: var(--surface);
-    box-shadow: 0 2px 10px rgba(9, 31, 80, 0.08);
-}
-.st-key-app_previews [data-testid="stCaptionContainer"] p {
-    text-align: center; margin: 0.06rem 0 0;
-    font-size: 0.56rem !important; font-weight: 600 !important;
-    color: var(--muted) !important; letter-spacing: 0.02em;
-}
-.app-prev-head { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
-.app-thumb-empty {
-    height: clamp(78px, calc(100vh - 545px), 150px);
-    width: 100%;
-    max-width: 100%;
-    box-sizing: border-box;
-    border-radius: 16px;
-    background: var(--surface);
-    display: grid; place-items: center;
-    color: var(--muted); font-size: 0.68rem; font-weight: 600;
-    letter-spacing: 0.08em;
-}
-
-/* ---------- tabs sebagai segmented pill ---------- */
-.stTabs { margin-top: 0 !important; }
-.stTabs [role="tablist"] {
-    display: flex; gap: 0.2rem; width: max-content; background: var(--surface);
-    border: none; border-radius: 999px; padding: 0.2rem;
-    margin-bottom: 0.42rem;
-}
-.stTabs [data-testid="stTab"] {
-    display: flex; align-items: center; height: auto;
-    padding: 0.28rem 0.88rem; border-radius: 999px;
-    background: transparent; color: var(--secondary);
-    font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 700; font-size: 0.76rem;
-    letter-spacing: -0.01em; cursor: pointer;
-}
-.stTabs [data-testid="stTab"]:hover { background: rgba(255, 255, 255, 0.55); color: var(--brand); }
-.stTabs [data-testid="stTab"][aria-selected="true"] {
-    background: var(--white) !important; color: var(--brand) !important;
-    box-shadow: 0 2px 8px rgba(10, 31, 80, 0.14);
-}
-.stTabs [data-testid="stTab"] p { color: inherit !important; font-weight: 700 !important; }
-.stTabs .react-aria-SelectionIndicator { display: none !important; }
-.stTabs [data-testid="stTabPanel"] { padding: 0 !important; }
-.stTabs [data-testid="stVerticalBlock"] { gap: 0.4rem; }
-
-/* ---------- tombol ---------- */
-.stButton > button, .stDownloadButton > button {
-    background: var(--cta); color: var(--cta-ink);
-    border: none; border-radius: 999px;
-    padding: 0.42rem 1.05rem;
-    font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 800; font-size: 0.78rem;
-    letter-spacing: 0.01em;
-    box-shadow: 0 6px 14px rgba(0, 168, 6, 0.22);
-    transition: background 0.2s ease, transform 0.2s ease;
-}
-.stButton > button:hover, .stDownloadButton > button:hover {
-    background: var(--cta-hover); color: var(--cta-ink); border: none;
-}
-.stButton > button:active { transform: translateY(1px); }
-.stButton > button:focus:not(:active) { border: none; color: var(--cta-ink); }
-
-/* ---------- sidebar ---------- */
-[data-testid="stSidebar"] {
-    background: var(--page); border-right: none;
-}
-/* Batasi lebar sidebar saat di-drag agar label & pilihan tetap terbaca. */
-[data-testid="stSidebar"][data-collapsed="false"] {
-    min-width: 264px !important;
-    max-width: 372px !important;
-}
-/* Di sidebar sempit, Varian dan Fold otomatis turun ke baris berikutnya. */
-.st-key-model_picker [data-testid="stHorizontalBlock"] {
-    flex-wrap: wrap !important;
-    gap: 0.4rem !important;
-}
-.st-key-model_picker [data-testid="stColumn"] {
-    flex: 1 1 118px !important;
-    min-width: 118px !important;
-    width: auto !important;
-    max-width: 100% !important;
-}
-/* Caption nama model tidak boleh menumpuk widget di bawahnya. */
-.st-key-model_picker [data-testid="stElementContainer"]:has([data-testid="stCaptionContainer"]) {
-    height: auto !important;
-    min-height: 1rem;
-}
-.st-key-model_picker [data-testid="stCaptionContainer"] {
-    margin-bottom: 0 !important;
-}
-.st-key-model_picker [data-testid="stCaptionContainer"] p {
-    white-space: normal !important;
-    overflow-wrap: anywhere;
-    line-height: 1.3 !important;
-}
-[data-testid="stSidebar"] > div:first-child { background: var(--page); }
-[data-testid="stSidebarHeader"] {
-    height: 2.2rem !important;
-    padding: 0.45rem 0.9rem 0 !important;
-    margin-bottom: 0 !important;
-}
-[data-testid="stSidebarUserContent"] {
-    padding: 0.15rem 1rem 0.7rem !important;
-}
-[data-testid="stSidebar"] [data-testid="stVerticalBlock"] { gap: 0.36rem !important; }
-[data-testid="stSidebar"] h2 {
-    font-family: 'Plus Jakarta Sans', sans-serif !important;
-    font-size: 0.96rem; font-weight: 800; letter-spacing: -0.02em; color: var(--brand);
-    margin: 0 0 0.1rem !important;
-    padding: 0 0 0.4rem !important;
-    border-bottom: 1px solid var(--strong);
-}
-/* Netralkan offset negatif bawaan Streamlit agar garis judul tidak menimpa label. */
-[data-testid="stSidebar"] [data-testid="stHeading"] [data-testid="stMarkdownContainer"] {
-    margin-bottom: 0 !important;
-}
-[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {
-    font-family: 'Space Grotesk', sans-serif !important;
-    font-size: 0.74rem; font-weight: 600; color: var(--brand);
-}
-[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
-[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p,
-[data-testid="stSidebar"] [data-testid="stSlider"] [data-testid="stTickBar"] *,
-[data-testid="stSidebar"] [data-testid="stSlider"] [data-testid="stThumbValue"] {
-    font-family: 'Space Grotesk', sans-serif !important;
-}
-[data-testid="stSidebar"] .stButton > button { width: 100%; }
-[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {
-    font-size: 0.66rem; color: var(--muted); margin: 0;
-}
-[data-testid="stSidebar"] [data-testid="stAlert"] { border-radius: 16px; }
-
-/* ---------- tab model ---------- */
-.app-model-head { margin-bottom: 0.1rem; }
-.app-model-head h2 {
-    margin: 0.12rem 0 0.16rem;
-    font-family: 'Plus Jakarta Sans', sans-serif !important;
-    font-size: 1.2rem; font-weight: 800; letter-spacing: -0.025em; color: var(--brand);
-}
-.app-model-head p { margin: 0; color: var(--secondary); font-size: 0.76rem; }
-[data-testid="stMetric"] {
-    background: var(--white); border-radius: 18px;
-    padding: 0.55rem 0.8rem 0.6rem;
-    box-shadow: 0 6px 18px rgba(24, 64, 147, 0.07);
-}
-[data-testid="stMetricLabel"] p {
-    font-size: 0.58rem !important; font-weight: 600; letter-spacing: 0.1em;
-    text-transform: uppercase; color: var(--muted);
-}
-[data-testid="stMetricValue"] {
-    font-family: 'Plus Jakarta Sans', sans-serif;
-    font-size: 1.2rem; font-weight: 800; color: var(--brand); letter-spacing: -0.02em;
-}
-[data-testid="stDataFrame"], [data-testid="stTable"] {
-    border-radius: 16px; overflow: hidden; background: var(--white);
-}
-[data-testid="stExpander"] details { border-radius: 16px; border-color: var(--strong); background: var(--white); }
-
-/* ---------- registrasi & data admin ---------- */
-.st-key-app_register_card, .st-key-app_register_side, .st-key-app_admin_panel {
-    background: var(--white) !important;
-    border: none !important;
-    border-radius: var(--radius) !important;
-    padding: 0.8rem 0.95rem 0.88rem !important;
-    box-shadow: 0 16px 40px rgba(24, 64, 147, 0.09) !important;
-}
-.st-key-app_register_side { background: var(--surface) !important; }
-.app-section-head h2 {
-    margin: 0.1rem 0 0.15rem;
-    font-family: 'Plus Jakarta Sans', sans-serif !important;
-    font-size: 1.18rem; font-weight: 800; letter-spacing: -0.025em; color: var(--brand);
-}
-.app-section-head p { margin: 0 0 0.25rem; color: var(--secondary); font-size: 0.76rem; }
-.app-name-reveal {
-    display: flex; flex-direction: column; gap: 0.12rem;
-    background: linear-gradient(120deg, #EAF7EA 0%, var(--white) 70%);
-    border: 1px solid #BFE6C0; border-radius: 20px;
-    padding: 0.7rem 0.95rem 0.8rem;
-    margin: 0.3rem 0 0.45rem;
-}
-.app-name-reveal strong {
-    font-family: 'Plus Jakarta Sans', sans-serif;
-    font-size: clamp(1.25rem, 1.7vw, 1.6rem); font-weight: 800;
-    letter-spacing: -0.02em; color: var(--brand);
-}
-.app-name-reveal span { color: var(--secondary); font-size: 0.72rem; font-weight: 500; }
-.app-mini-person {
-    display: flex; align-items: center; gap: 0.6rem;
-    background: var(--white); border-radius: 16px; padding: 0.48rem 0.62rem;
-    margin-top: 0.3rem;
-}
-.app-mini-person strong {
-    font-family: 'Plus Jakarta Sans', sans-serif; font-size: 0.88rem;
-    font-weight: 800; color: var(--brand); letter-spacing: -0.01em;
-}
-.app-mini-person span { display: block; color: var(--muted); font-size: 0.62rem; font-weight: 600; }
-
-/* ---------- satu layar ---------- */
-@media (min-width: 1100px) and (min-height: 600px) {
-    [data-testid="stMain"] [data-testid="stVerticalBlock"] { gap: 0.45rem; }
-    [data-testid="stHorizontalBlock"] { gap: 0.9rem !important; align-items: flex-start; }
-}
-
-@media (max-width: 1100px) {
-    .app-hero { flex-direction: column; align-items: flex-start; gap: 0.35rem; }
-    .app-lead { max-width: none; text-align: left; }
-    .app-brand-sub { display: none; }
-    .st-key-app_viewport iframe, .st-key-app_viewport [data-testid="stIFrame"] { height: 320px !important; }
-    .app-stats { grid-template-columns: 1fr 1fr; }
-}
-
-/* Layar pendek: rapatkan hero agar seluruh workspace tetap pas satu layar. */
-@media (max-height: 740px) {
-    .app-lead, .app-tag { display: none; }
-    .app-hero { margin: 0 0 0.22rem; }
-    .app-hero h1 { font-size: 1.2rem; }
-    .app-nav { margin-bottom: 0.28rem; padding-top: 0.32rem; padding-bottom: 0.32rem; }
-    .stTabs [role="tablist"] { margin-bottom: 0.32rem; }
-}
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap');
+:root{--ink:#131418;--muted:#50535C;--page:#ECECEC;--panel:#FFF;--raised:#F4F4F4;--line:#D5D5D8;--accent:#FA5C0A;--hover:#E04E06;--dark:#131418;--dark2:#1E2026;}
+.stApp{background:var(--page);color:var(--ink);}
+.stApp :is(h1,h2,h3,p,label,button,input,strong,td,th){font-family:'IBM Plex Sans',system-ui,sans-serif;}
+[data-testid="stHeader"]{background:transparent;}
+[data-testid="stMainBlockContainer"]{max-width:1240px;padding:3rem 20px 20px;}
+.app-title h1{font-size:1.75rem;font-weight:600;margin:0;padding:0;}
+.app-title p{color:var(--muted);margin:4px 0 12px;font-size:.95rem;}
+.st-key-app_viewport,.st-key-app_register_card,.st-key-app_register_side,.st-key-app_admin_panel{background:var(--panel);border-radius:10px;padding:20px;}
+.st-key-app_register_side{background:var(--raised);}
+.st-key-app_viewport iframe{width:100%!important;height:clamp(320px,calc(100vh - 300px),540px)!important;border:0;border-radius:10px;}
+.st-key-app_viewport [data-testid="stIFrame"]{height:clamp(320px,calc(100vh - 300px),540px)!important;}
+.app-mono{font-size:.85rem;font-weight:600;color:var(--muted);}
+.app-chip{display:inline-block;background:var(--raised);border-radius:4px;padding:2px 8px;font-size:.8rem;}
+.app-panel{background:var(--panel);border-radius:6px;overflow:hidden;}
+.app-verdict{padding:20px;border-bottom:4px solid var(--tone);background:var(--soft);transition:background-color .15s,border-color .15s;}
+.app-verdict strong{display:block;color:var(--tone);font-size:2rem;line-height:1.15;}
+.app-verdict p{margin:8px 0 0;font-size:.95rem;}
+.app-body{padding:20px;}
+.app-score{display:flex;justify-content:space-between;align-items:baseline;}
+.app-score b{font-size:1.6rem;font-variant-numeric:tabular-nums;}
+.app-meter{position:relative;height:12px;background:var(--page);border-radius:4px;margin:8px 0 4px;}
+.app-meter span{display:block;height:100%;background:var(--tone);border-radius:4px;}
+.app-meter i{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink);}
+.app-hint{font-variant-numeric:tabular-nums;font-size:.85rem;color:var(--muted);margin:0;}
+.app-identity{display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--line);margin-top:20px;padding-top:12px;}
+.app-identity strong{font-size:1.05rem;}
+.app-identity-note,.app-identity-meta{font-size:.85rem;color:var(--muted);}
+.st-key-app_previews{background:var(--dark);border-radius:6px;padding:20px;}
+.st-key-app_previews :is(p,.app-mono){color:#ECECEC;}
+.st-key-app_previews img{aspect-ratio:1;object-fit:cover;border-radius:4px;}
+.app-thumb-empty{aspect-ratio:1;display:grid;place-items:center;text-align:center;padding:8px;background:var(--dark2);color:#C9CAD0;border-radius:4px;font-size:.8rem;}
+.app-preview-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start;margin-top:8px;}
+.app-preview-item{min-width:0;display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;}
+.app-preview-image,.app-preview-empty{width:min(96px,100%);aspect-ratio:1;height:auto;}
+.app-preview-image{display:block;object-fit:contain;margin-inline:auto;}
+.st-key-app_previews img.app-preview-image{width:min(96px,100%);height:auto;aspect-ratio:1;object-fit:contain;}
+.app-preview-empty{display:grid;place-items:center;padding:8px;background:var(--dark2);color:#C9CAD0;border-radius:4px;font-size:.75rem;line-height:1.3;}
+.app-preview-caption{margin:0;color:#C9CAD0;font-size:.8rem;line-height:1.3;text-align:center;}
+.app-chart{width:100%;height:90px;background:#26282F;border-radius:4px;}
+.app-section-head .app-mono,.app-model-head .app-mono{display:none;}
+.app-section-head h2,.app-model-head h2{font-size:1.25rem;font-weight:600;}
+.app-name-reveal,.app-mini-person{display:flex;flex-direction:column;gap:4px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:12px;}
+.stButton>button{border-radius:8px;border:1px solid var(--line);background:var(--raised);color:var(--ink);min-height:44px;cursor:pointer;}
+.stButton>button[kind="primary"]{background:var(--accent);border-color:var(--accent);color:var(--ink);}
+.stButton>button[kind="primary"]:hover{background:var(--hover);color:var(--ink);}
+.stButton>button:disabled{opacity:.5;cursor:not-allowed;}
+.stApp button:focus-visible{outline:3px solid var(--ink);outline-offset:2px;}
+[data-baseweb="input"],[data-baseweb="select"]>div{border-radius:6px;}
+[data-testid="stMetricValue"]{font-variant-numeric:tabular-nums;}
+[data-testid="stMetric"]{background:var(--raised);border-radius:6px;padding:12px;}
+[data-testid="stSidebar"]{border-right:1px solid var(--line);}
+[data-testid="stSidebar"][aria-expanded="true"]{min-width:300px!important;max-width:380px!important;}
+.st-key-model_picker [data-testid="stHorizontalBlock"]{flex-direction:column;gap:12px;}
+.st-key-model_picker [data-testid="stColumn"]{width:100%!important;min-width:0!important;flex:1 1 auto!important;}
+.st-key-model_picker [data-testid="stCaptionContainer"] p{overflow-wrap:anywhere;}
+@media (max-width:640px){[data-testid="stSidebar"][aria-expanded="true"]{min-width:0!important;max-width:85vw!important;}}
+[data-testid="stMetricValue"],[data-testid="stMetricValue"] *{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;overflow-wrap:anywhere;}
+[data-testid="stMetricValue"]{font-size:1.15rem;line-height:1.3;}
+.app-model-head p{display:none;}
+.app-model-head h2{margin:0;padding:0;}
+[data-stale="true"]{opacity:1!important;transition:none!important;}
+@media (min-width:900px){
+.stApp:has(.st-key-app_previews) .st-key-app_viewport{flex:none!important;height:600px;overflow:hidden;}
+.stApp:has(.st-key-app_previews) .st-key-app_viewport :is(iframe,[data-testid="stIFrame"]){height:524px!important;}
+.stApp:has(.st-key-app_previews) .app-panel{height:300px;overflow:auto;}
+.st-key-app_previews{flex:none!important;height:284px;overflow:auto;padding:16px 20px;gap:8px;}
+.stApp:has(.st-key-app_previews) .app-verdict{padding:12px 20px;}
+.stApp:has(.st-key-app_previews) .app-verdict strong{font-size:1.6rem;}
+.stApp:has(.st-key-app_previews) .app-body{padding:12px 20px;}
+.stApp:has(.st-key-app_previews) .app-identity{margin-top:8px;padding-top:8px;}
+.st-key-app_previews .app-chart{height:50px;}
+}
+@media (prefers-reduced-motion:reduce){.stApp *{transition:none!important;animation:none!important;}}
 </style>
 """
+
 
 
 def inject_css() -> None:
@@ -1535,52 +1027,36 @@ def inject_css() -> None:
 def render_header() -> None:
     render_html(
         """
-        <div class="app-nav">
-            <div class="app-brand">
-                <span class="app-logo">s</span>
-                <span class="app-brand-name">streamlit app</span>
-                <span class="app-brand-sub">face anti-spoofing</span>
-            </div>
-            <div class="app-nav-meta">
-                <span class="app-chip">MobileNetV3</span>
-                <span class="app-chip app-chip--live"><span class="app-dot"></span> WebRTC</span>
-            </div>
-        </div>
-        <div class="app-hero">
-            <div class="app-hero-left">
-                <span class="app-tag">Computer vision &middot; CBT</span>
-                <h1>Wajah <span class="app-mark">asli</span>, <span class="app-grad">Anti Spoofing</span></h1>
-            </div>
-            <p class="app-lead">
-                Verifikasi liveness real-time dari webcam untuk memisahkan wajah bonafide dari spoof.
-            </p>
+        <div class="app-title">
+            <h1>Cek keaslian wajah</h1>
+            <p>Hasilnya adalah perkiraan model, bukan bukti identitas atau jaminan anti-spoofing.</p>
         </div>
         """
     )
 
 
 STATUS_LABEL = {
-    "REAL": "Wajah asli",
-    "SPOOF": "Spoof terdeteksi",
+    "REAL": "\u2713 Terbaca asli",
+    "SPOOF": "\u2715 Terindikasi spoof",
     "NO_FACE": "Tidak ada wajah",
     "ERROR": "Terjadi kesalahan",
     "WAITING": "Menunggu kamera",
 }
 
-STATUS_DOT = {
-    "REAL": "#00A806",
-    "SPOOF": "#CF3B2B",
-    "NO_FACE": "#FDCA4B",
-    "ERROR": "#CF3B2B",
-    "WAITING": "#788FC3",
+STATUS_TONE = {  # (teks, latar)
+    "REAL": ("#17663A", "#E7F4EC"),
+    "SPOOF": ("#A8201A", "#FBEAE8"),
+    "NO_FACE": ("#6B4A00", "#FFF4D6"),
+    "ERROR": ("#A8201A", "#FBEAE8"),
+    "WAITING": ("#50535C", "#F4F4F4"),
 }
 
-STATUS_TONE = {
-    "REAL": "#184093",
-    "SPOOF": "#CF3B2B",
-    "NO_FACE": "#184093",
-    "ERROR": "#CF3B2B",
-    "WAITING": "#4664AA",
+STATUS_HELP = {
+    "REAL": "Skor spoof di bawah ambang.",
+    "SPOOF": "Skor spoof mencapai ambang. Coba lagi dengan wajah langsung, bukan foto atau layar.",
+    "NO_FACE": "Hadapkan wajah ke kamera dengan cahaya yang cukup.",
+    "ERROR": "Frame gagal diproses.",
+    "WAITING": "Mulai kamera untuk memeriksa wajah.",
 }
 
 
@@ -1588,31 +1064,18 @@ def _fallback_snapshot() -> LiveSnapshot:
     return LiveSnapshot(
         status="WAITING",
         label="Waiting for camera",
-        message="Tekan START pada panel kamera untuk memulai deteksi.",
+        message="Tekan Mulai kamera untuk memulai deteksi.",
     )
 
 
 def render_viewport_header(snapshot: LiveSnapshot | None, threshold: float) -> None:
-    status = (snapshot or _fallback_snapshot()).status
-    text = STATUS_LABEL.get(status, "Menunggu kamera")
-    dot = STATUS_DOT.get(status, STATUS_DOT["WAITING"])
-    render_html(
-        f"""
-        <div class="app-vp-head">
-            <span class="app-mono">Live camera</span>
-            <span class="app-state">
-                <span class="app-dot" style="background: {dot};"></span>
-                {text}
-                <span class="app-state-sep"></span>
-                {threshold * 100:.0f}%
-            </span>
-        </div>
-        """
-    )
+    render_html('<div class="app-mono">Kamera</div>')
 
 
 def _identity_markup(snapshot: LiveSnapshot) -> str:
     state = snapshot.identity_state or "idle"
+    if state in ("idle", "off", "blocked"):
+        return ""
     if state == "matched":
         return f"""
         <div class="app-identity app-identity--match">
@@ -1652,92 +1115,88 @@ def render_side_panel(
 ) -> None:
     if snapshot is None or not active:
         snapshot = _fallback_snapshot()
-
     status = snapshot.status
-    status_text = STATUS_LABEL.get(status, "Menunggu kamera")
-    dot = STATUS_DOT.get(status, STATUS_DOT["WAITING"])
-    tone = STATUS_TONE.get(status, STATUS_TONE["WAITING"])
-    waiting = status == "WAITING"
-
-    confidence = "--" if waiting else f"{snapshot.confidence:.1f}%"
-    spoof = "--" if waiting else f"{snapshot.spoof_score * 100:.1f}%"
-    width = 0.0 if waiting else min(max(snapshot.spoof_score, 0.0), 1.0) * 100
-    bar = "#CF3B2B" if status == "SPOOF" else "#00A806"
-    if not waiting and status != "SPOOF" and snapshot.spoof_score >= threshold * 0.75:
-        bar = "#FDCA4B"
-
-    badge_html = ""
-    if model_badge:
-        badge_html = f'<span class="app-chip">{html.escape(model_badge)}</span>'
-
+    tone, soft = STATUS_TONE.get(status, STATUS_TONE["WAITING"])
+    scored = status in ("REAL", "SPOOF")
+    width = min(max(snapshot.spoof_score, 0.0), 1.0) * 100 if scored else 0.0
+    score = f"{width:.1f}%" if scored else "--"
+    detail = STATUS_HELP.get(status, "")
+    if status == "ERROR":
+        detail = f"{detail} {snapshot.message}"
     render_html(
         f"""
-        <aside class="app-panel">
-            <div class="app-panel-top">
-                <span class="app-mono">Hasil live</span>
-                <div class="app-panel-chips">
-                    {badge_html}
-                    <span class="app-chip">Ambang {threshold * 100:.0f}%</span>
+        <section class="app-panel" style="--tone:{tone};--soft:{soft}">
+            <div class="app-verdict" role="status">
+                <strong>{STATUS_LABEL.get(status, "Menunggu kamera")}</strong>
+                <p>{html.escape(detail)}</p>
+            </div>
+            <div class="app-body">
+                <div class="app-score"><span>Skor spoof</span><b>{score}</b></div>
+                <div class="app-meter" role="meter" aria-label="Skor spoof" aria-valuemin="0"
+                     aria-valuemax="100" aria-valuenow="{width:.0f}">
+                    <span style="width:{width:.1f}%"></span><i style="left:{threshold * 100:.0f}%"></i>
                 </div>
+                <p class="app-hint">Makin tinggi, makin mirip serangan spoof menurut model.
+                Garis hitam adalah ambang {threshold * 100:.0f}%.</p>
+                {_identity_markup(snapshot)}
             </div>
-            <div class="app-verdict" style="color: {tone};">
-                <span class="app-verdict-dot" style="background: {dot};"></span>
-                {status_text}
-            </div>
-            <p class="app-note">{html.escape(snapshot.message)}</p>
-            {_identity_markup(snapshot)}
-            <div class="app-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100"
-                 aria-valuenow="{width:.0f}">
-                <span style="width: {width:.1f}%; background: {bar};"></span>
-            </div>
-            <div class="app-meter-row">
-                <span>spoof {spoof}</span>
-                <span>threshold {threshold * 100:.0f}%</span>
-            </div>
-            <div class="app-stats">
-                <div class="app-stat"><span>Confidence</span><strong>{confidence}</strong></div>
-                <div class="app-stat"><span>Spoof score</span><strong>{spoof}</strong></div>
-                <div class="app-stat"><span>FPS</span><strong>{snapshot.fps:.1f}</strong></div>
-                <div class="app-stat"><span>Frame</span><strong>{snapshot.frame_index}</strong></div>
-            </div>
-        </aside>
+        </section>
         """
     )
 
 
-def render_previews(snapshot: LiveSnapshot | None) -> None:
-    """Grid kompak RGB + FFT di bawah panel hasil agar tetap satu layar."""
+def bracket_crop(face_rgb: np.ndarray) -> np.ndarray:
+    """Salinan potongan wajah dengan bracket sudut, khusus untuk tampilan."""
+    image = face_rgb.copy()
+    h, w = image.shape[:2]
+    arm = max(12, min(w, h) // 5)
+    for x, y, dx, dy in ((4, 4, 1, 1), (w - 5, 4, -1, 1), (4, h - 5, 1, -1), (w - 5, h - 5, -1, -1)):
+        for end in ((x + dx * arm, y), (x, y + dy * arm)):
+            cv2.line(image, (x, y), end, (255, 255, 255), 5, cv2.LINE_AA)
+            cv2.line(image, (x, y), end, (19, 20, 24), 2, cv2.LINE_AA)
+    return image
+
+
+def render_previews(snapshot: LiveSnapshot | None, history: list, threshold: float) -> None:
+    """Area diagnostik gelap: riwayat skor dan input model."""
     with st.container(key="app_previews"):
-        render_html(
-            """
-            <div class="app-prev-head">
-                <span class="app-mono">Model input</span>
-                <span class="app-chip">RGB &middot; FFT</span>
-            </div>
-            """
+        render_html('<div class="app-mono">Diagnostik</div>')
+        if snapshot is not None and len(history) > 1:
+            step = 300 / (len(history) - 1)
+            points = " ".join(f"{i * step:.1f},{90 - v * 90:.1f}" for i, (_, v) in enumerate(history))
+            y = 90 - threshold * 90
+            svg = (
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 90" preserveAspectRatio="none">'
+                f'<line x1="0" x2="300" y1="{y:.1f}" y2="{y:.1f}" stroke="#C9CAD0" stroke-dasharray="4 4"/>'
+                f'<polyline points="{points}" fill="none" stroke="#FA5C0A" stroke-width="2"/></svg>'
+            )
+            data = base64.b64encode(svg.encode()).decode()
+            render_html(
+                f'<p class="app-hint">Riwayat skor spoof (atas = 100%), {snapshot.fps:.0f} FPS</p>'
+                f'<img class="app-chart" alt="Grafik riwayat skor spoof" src="data:image/svg+xml;base64,{data}">'
+            )
+        previews = (
+            (getattr(snapshot, "face_rgb", None), "Potongan wajah", "Potongan wajah dari frame saat ini"),
+            (getattr(snapshot, "fft_rgb", None), "Pola frekuensi (FFT)", "Pola frekuensi dari frame saat ini"),
         )
-        col_rgb, col_fft = st.columns(2, gap="small")
-        if snapshot is not None and snapshot.face_rgb is not None:
-            col_rgb.image(snapshot.face_rgb, caption="RGB crop")
-        else:
-            col_rgb.markdown('<div class="app-thumb-empty">RGB</div>', unsafe_allow_html=True)
-        if snapshot is not None and snapshot.fft_rgb is not None:
-            col_fft.image(snapshot.fft_rgb, caption="FFT")
-        else:
-            col_fft.markdown('<div class="app-thumb-empty">FFT</div>', unsafe_allow_html=True)
-
-
-def schedule_live_refresh(interval_seconds: float) -> None:
-    """Refresh script berkala agar panel status mengikuti worker WebRTC."""
-    try:
-        from streamlit_autorefresh import st_autorefresh
-        st_autorefresh(interval=int(interval_seconds * 1000), key="liveness_refresh")
-        return
-    except ImportError:
-        pass
-    # Fallback tanpa dependency tambahan: yield ke event loop lalu rerun.
-    time.sleep(interval_seconds)
-    st.rerun()
+        items = []
+        for image, name, alt in previews:
+            if image is not None:
+                preview = bracket_crop(image) if name == "Potongan wajah" else image
+                preview_bgr = cv2.cvtColor(preview, cv2.COLOR_RGB2BGR)
+                ok, encoded = cv2.imencode(".png", preview_bgr)
+                if ok:
+                    image_data = base64.b64encode(encoded).decode("ascii")
+                    content = f'<img class="app-preview-image" src="data:image/png;base64,{image_data}" alt="{alt}">'
+                else:
+                    content = '<div class="app-preview-empty">Pratinjau tidak tersedia</div>'
+            else:
+                content = '<div class="app-preview-empty">Menunggu wajah terdeteksi</div>'
+            items.append(
+                f'<div class="app-preview-item">{content}'
+                f'<p class="app-preview-caption">{name}</p></div>'
+            )
+        render_html(f'<div class="app-preview-grid">{"".join(items)}</div>')
 
 
 def render_compare_section(
@@ -1747,8 +1206,7 @@ def render_compare_section(
     margin_ratio: float,
 ) -> None:
     """Jalankan RGB-only, FFT-only, dan Dual-Stream pada gambar yang sama."""
-    st.divider()
-    st.markdown("### Bandingkan model")
+    st.markdown("#### Bandingkan model")
     st.caption(
         "Jalankan ketiga varian pada gambar yang sama. Skor >= ambang dianggap spoof."
     )
@@ -1776,7 +1234,7 @@ def render_compare_section(
             image_bgr = cv2.cvtColor(snapshot.face_rgb, cv2.COLOR_RGB2BGR)
         else:
             st.info(
-                "Belum ada snapshot. Ambil frame di tab Live viewport "
+                "Belum ada snapshot. Ambil frame di tab Cek wajah "
                 "atau pilih 'Unggah gambar'."
             )
 
@@ -1890,14 +1348,15 @@ def render_model_tab(
         f"Model aktif: `{Path(info['path']).name}` \u00b7 {descriptor}{fold_text}"
     )
 
-    left, right = st.columns(2)
-    with left:
-        st.markdown("**Input tensor**")
-        st.table(info["inputs"])
-    with right:
-        st.markdown("**Output tensor**")
-        st.table(info["outputs"])
-    st.caption(f"Bobot dimuat dari: {info['path']}")
+    with st.expander("Detail tensor dan lokasi bobot"):
+        left, right = st.columns(2)
+        with left:
+            st.markdown("**Input tensor**")
+            st.table(info["inputs"])
+        with right:
+            st.markdown("**Output tensor**")
+            st.table(info["outputs"])
+        st.caption(f"Bobot dimuat dari: {info['path']}")
 
     render_compare_section(model_path, live_state, threshold, margin_ratio)
 
@@ -1973,7 +1432,7 @@ def _submit_registration(
         return
     if registry.name_exists(nama):
         st.error(
-            f"Nama '{nama.strip()}' sudah terdaftar. Ganti fotonya lewat tab Data Admin."
+            f"Nama '{nama.strip()}' sudah terdaftar. Ganti fotonya lewat tab Data wajah."
         )
         return
 
@@ -2093,7 +1552,7 @@ def render_registration_tab(engine: LivenessEngine | None, threshold: float) -> 
             st.caption(
                 "Registrasi menolak wajah yang terdeteksi spoof. "
                 "Hentikan kamera live sebelum mengambil foto. "
-                "Nama yang terdaftar otomatis muncul di Live viewport."
+                "Nama yang terdaftar otomatis muncul di tab Cek wajah."
             )
 
     if engine is None:
@@ -2389,7 +1848,7 @@ def main() -> None:
     catalog = model_catalog(model_files)
 
     with st.sidebar:
-        st.header("Kontrol")
+        st.header("Pengaturan")
         source_options = ["WebRTC (real-time)"]
         if not WEBRTC_AVAILABLE:
             source_options = ["Camera snapshot (OpenCV)"]
@@ -2397,8 +1856,6 @@ def main() -> None:
             source_options.append("Camera snapshot (OpenCV)")
 
         source = st.radio("Sumber video", source_options, index=0)
-
-        model_path = render_model_selector(model_files, catalog)
 
         threshold = st.slider(
             "Ambang spoof",
@@ -2409,8 +1866,13 @@ def main() -> None:
             help="Skor di atas ambang dihitung sebagai spoof. Turunkan jika serangan replay lolos.",
         )
 
-        smoothing = st.slider(
-            "Smoothing (frame)",
+        advanced = st.expander("Pengaturan lanjutan")
+        model_box = advanced.container()
+        with model_box:
+            model_path = render_model_selector(model_files, catalog)
+
+        smoothing = advanced.slider(
+            "Rata-rata skor (frame)",
             min_value=1,
             max_value=20,
             value=7,
@@ -2432,10 +1894,10 @@ def main() -> None:
             help="Makin tinggi makin ketat. Turunkan jika wajah sendiri tidak dikenali.",
         )
 
-        mirror = st.checkbox("Mirror kamera", value=True)
-        show_previews = st.checkbox("Tampilkan crop & FFT", value=True)
+        mirror = advanced.checkbox("Cerminkan kamera", value=True)
+        show_previews = st.checkbox("Tampilkan diagnostik", value=False)
 
-        reload_clicked = st.button("Muat ulang model", use_container_width=True)
+        reload_clicked = advanced.button("Muat ulang model", use_container_width=True)
 
         if not WEBRTC_AVAILABLE:
             st.error(f"streamlit-webrtc tidak tersedia: {WEBRTC_IMPORT_ERROR}")
@@ -2475,11 +1937,11 @@ def main() -> None:
     engine_generation = st.session_state.get("engine_generation", 0)
 
     tab_live, tab_registration, tab_admin, tab_model = st.tabs(
-        ["Live viewport", "Registrasi", "Data Admin", "Model"]
+        ["Cek wajah", "Registrasi", "Data wajah", "Model"]
     )
 
     with tab_live:
-        left, right = st.columns([1.28, 1], gap="medium")
+        left, right = st.columns([3, 2], gap="medium")
         display_snapshot: LiveSnapshot | None = None
         current_snapshot: LiveSnapshot | None = None
         is_live = False
@@ -2518,6 +1980,11 @@ def main() -> None:
                                     "borderRadius": "14px",
                                 },
                             ),
+                            translations={
+                                "start": "Mulai kamera",
+                                "stop": "Hentikan kamera",
+                                "select_device": "Pilih kamera",
+                            },
                             async_processing=True,
                             rtc_configuration={
                                 "iceServers": [
@@ -2530,6 +1997,8 @@ def main() -> None:
                         is_live = bool(getattr(ctx.state, "playing", False))
                         if is_live:
                             display_snapshot = live_state.snapshot()
+                        else:
+                            st.caption("Browser akan meminta izin kamera. Kamera diperlukan agar model bisa memeriksa wajah. Jika ditolak, izinkan lewat pengaturan situs di browser.")
                 else:
                     if engine is None:
                         st.warning("Model belum siap. Perbaiki error model terlebih dahulu.")
@@ -2583,22 +2052,20 @@ def main() -> None:
                                     st.error(f"Gagal memproses frame: {exc}")
 
         with right:
-            render_side_panel(
-                display_snapshot if display_snapshot is not None else live_state.snapshot(),
-                threshold,
-                active=display_snapshot is not None or is_live,
-                model_badge=model_badge,
-            )
+            # Hanya panel ini yang dirender ulang saat kamera aktif, bukan seluruh halaman.
+            @st.fragment(run_every=1.0 if is_live else None)
+            def result_panel() -> None:
+                snapshot = live_state.snapshot() if is_live else display_snapshot
+                render_side_panel(
+                    snapshot,
+                    threshold,
+                    active=snapshot is not None,
+                    model_badge=model_badge,
+                )
+                if show_previews:
+                    render_previews(snapshot, live_state.history(), threshold)
 
-            preview_snapshot = display_snapshot
-            if preview_snapshot is None and is_live:
-                preview_snapshot = live_state.snapshot()
-            if show_previews:
-                render_previews(preview_snapshot)
-
-        if source.startswith("WebRTC") and WEBRTC_AVAILABLE and engine is not None:
-            if is_live:
-                schedule_live_refresh(2.0)
+            result_panel()
 
     with tab_model:
         render_model_tab(
